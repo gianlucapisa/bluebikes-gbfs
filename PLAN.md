@@ -160,7 +160,7 @@ Each decision has the reason behind it. If you want to change one, change it her
 | **Training the forecast** | Weekdays Nov 1, 2025 → Sep 30, 2026 (trips) | Learn the regression coefficients |
 | **Validating the forecast** | Weekdays in October 2026 (trips) | Measure forecast error → `s_i`. Compare the regression with the 8-week-average baseline |
 | **Final forecast model** | Weekdays Nov 2025 → Oct 2026 | Retrain on everything to forecast the November mornings |
-| **Tuning `k`** | **Nov 12, 13, 14** (logs) | Choose `k ∈ {1, 2}`. Nov 10 is excluded (morning missing from the logs) and Nov 11 (Veterans Day, a federal holiday) |
+| **Tuning `k`** | **Nov 12, 13, 16** (logs) | Choose `k ∈ {1, 2}`. Nov 10 is excluded (morning missing from the logs) and Nov 11 (Veterans Day, a federal holiday). *(11-27: Nov 16 replaces Nov 14, a Saturday)* |
 | **Testing** | **Nov 17–20, Nov 23–25, Nov 30, Dec 1–3** (logs), 11 mornings | Headline results. Thanksgiving (Nov 26) and Nov 27 excluded |
 
 Only 3 tuning mornings is thin. It's enough to choose between 2 values of `k`, but we
@@ -405,7 +405,7 @@ are published. Until then we use typical rates (above) and the ×3-capped ratio 
 | `e` (failed pickup) | $3 | `e/f` ∈ {2, 3, 5} | ≈ one ride |
 | `f` (failed return) | $1 | (as above) | ≈ a detour |
 | `λ` (per bike moved) | $1 | {0.5, 1, 2} | Bluebikes rebalancing paper: ~$1/bike |
-| `k` (robustness) | chosen on Nov 12–14 from {1, 2} | chart incl. `k = 0` | D12 |
+| `k` (robustness) | chosen on Nov 12, 13, 16 from {1, 2} | chart incl. `k = 0` | D12 |
 | Van-move threshold | 8 bikes / 5 min | (none) | Section 7.1 |
 | Censoring cap | ×3 | (none) | D9 |
 | Routing tries | 1,000 fleet plans | (none) | D15 |
@@ -553,9 +553,12 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
 - [x] **Confirm D23** (hidden demand added back in the replay, Section 5.4) (done 11-27, Gianluca)
 
 ### Phase 1: first end-to-end version (target Sun Nov 29)
-- [ ] Add `scipy` to `requirements.txt`; create `model/` and `model/config.py` with all base-case parameters
-- [ ] `model/calendar.py`: holidays, tuning days (Nov 12–14), test days (Nov 17–20, 23–25, 30, Dec 1–3)
-- [ ] `model/valets.py`: valet rule, saves the list; check it still gives the 2 stations
+- [x] Add `scipy` to `requirements.txt`; create `model/` and `model/config.py` with all base-case parameters (done 11-27, Gianluca + Claude)
+  - *Note:* run modules as `python -m model.<name>`.
+- [x] `model/calendar.py`: holidays, tuning days (Nov 12, 13, 16), test days (Nov 17–20, 23–25, 30, Dec 1–3) (done 11-27, Gianluca + Claude)
+  - *Note:* holidays also include Patriots' Day and the day after Thanksgiving.
+- [x] `model/valets.py`: valet rule, saves the list; check it still gives the 2 stations (done 11-27, Gianluca + Claude)
+  - *Note:* list saved in `out/valets.csv`.
 - [ ] `model/log_flows.py`: 06–10 cleaned 5-minute changes per station per morning; remove steps ≥ 8; count removals
 - [ ] `model/log_flows.py`: hidden-demand additions when the real station was empty/full (D23)
 - [ ] `model/evaluate.py`: replay (Section 5.3) → failed pickups/returns per station per morning
@@ -575,7 +578,7 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
 - [ ] Validate on October: MAE/RMSE vs 8-week baseline → `results/forecast_validation.csv`
 - [ ] `s_i` from October errors; refit on all trips; forecast November mornings
 - [ ] Save coefficients + standard errors; pick 2–3 example stations for the report
-- [ ] Choose `k ∈ {1, 2}` on Nov 12–14; re-run main results with the OLS forecast and chosen `k` (plus `k = 0` line)
+- [ ] Choose `k ∈ {1, 2}` on Nov 12, 13, 16; re-run main results with the OLS forecast and chosen `k` (plus `k = 0` line)
 
 ### Phase 3: other upgrades + sensitivity (target Thu Dec 3)
 - [ ] `model/censoring.py`: run `merge.py`, apply November empty/full shares to trips (cap ×3), refit forecast, before/after numbers
