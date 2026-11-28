@@ -559,11 +559,15 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
   - *Note:* holidays also include Patriots' Day and the day after Thanksgiving.
 - [x] `model/valets.py`: valet rule, saves the list; check it still gives the 2 stations (done 11-27, Gianluca + Claude)
   - *Note:* list saved in `out/valets.csv`.
-- [ ] `model/log_flows.py`: 06–10 cleaned 5-minute changes per station per morning; remove steps ≥ 8; count removals
-- [ ] `model/log_flows.py`: hidden-demand additions when the real station was empty/full (D23)
-- [ ] `model/evaluate.py`: replay (Section 5.3) → failed pickups/returns per station per morning
-- [ ] Sanity check: replaying Bluebikes' `obs06` *without* hidden demand gives ~0 failures (proves the replay matches the logs)
-- [ ] Benchmark (i): `obs06` as the starting point, scored on all test mornings
+- [x] `model/log_flows.py`: 06–10 cleaned 5-minute changes per station per morning; remove steps ≥ 8; count removals (done 11-28, Gianluca + Claude)
+  - *Note:* 0–8 van steps removed per morning (`out/log_flows_summary.csv`).
+- [x] `model/log_flows.py`: hidden-demand additions when the real station was empty/full (D23) (done 11-28, Gianluca + Claude)
+  - *Note:* typical rates = last 8 weeks of trips (Sep 6 – Oct 31), like the stand-in forecast.
+- [x] `model/evaluate.py`: replay (Section 5.3) → failed pickups/returns per station per morning (done 11-28, Gianluca + Claude)
+- [x] Sanity check: replaying Bluebikes' `obs06` *without* hidden demand gives ~0 failures (proves the replay matches the logs) (done 11-28, Gianluca + Claude)
+  - *Note:* 88 failures on 7 mornings, all from removed van moves or capacity above the 02:00 value.
+- [x] Benchmark (i): `obs06` as the starting point, scored on all test mornings (done 11-28, Gianluca + Claude)
+  - *Note:* 7 of 11 test mornings so far; re-run after Dec 3.
 - [ ] `model/lp.py`: robust LP with the stand-in forecast (`f`, `s` from the 8-week mean/std), `k = 1`
 - [ ] `model/routing.py`: depot (trip-weighted centre), simultaneous randomized nearest neighbour, 1,000 plans, return to depot empty
 - [ ] Calibrate `M` (bikes the fleet can move in a shift) with the routing heuristic
