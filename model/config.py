@@ -35,7 +35,7 @@ LAMBDA_PER_BIKE = 1.0      # λ, per bike moved
 # ---------------------------------------------------------------- robust LP (D12)
 K_CANDIDATES = [1, 2]      # chosen on the tuning mornings
 K = 1                      # Phase 1 default until tuning is done
-M_BIKES = None             # bikes the fleet can move in a shift; calibrated with routing (Phase 1)
+M_BIKES = None             # no bike budget: best on the tuning days (11-29, results/m_calibration.csv); the 6 h shift caps the vans
 
 # ---------------------------------------------------------------- data cleaning
 VAN_MOVE_THRESHOLD = 8     # |Δ| >= 8 bikes in one 5-min step = van move, removed (D17)
@@ -48,7 +48,7 @@ RANDOM_TOP_N = 3           # pick randomly among the N closest useful stations
 SEED = 15057               # fixed so every run gives the same plans
 
 # ---------------------------------------------------------------- greedy benchmark (D14)
-GREEDY_TOP_N = 10          # fill top-10 outflow stations, empty top-10 inflow stations
+GREEDY_TOP_N = 50          # fill top-50 outflow stations, empty top-50 inflow stations (D14, 11-29: was 10)
 
 # ---------------------------------------------------------------- days (Section 5, D21)
 # School terms, inclusive. Weekdays inside a term get school = 1.

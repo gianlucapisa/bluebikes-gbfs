@@ -53,6 +53,56 @@ def replay(start: pd.Series, cap: pd.Series, flows: pd.DataFrame, hidden: bool =
     return pd.DataFrame({"station_id": ids, "failed_pickups": fp, "failed_returns": fr})
 
 
+def cost_curves(nt: pd.DataFrame, flows: pd.DataFrame, hidden: bool = True):
+    """FP(x), FR(x) per station for every 06:00 start x = 0..max C (PLAN.md 14.3). Rows follow nt.index."""
+    f = flows[flows.station_id.isin(nt.index)].sort_values(["station_id", "step"])
+    ids = pd.Index(f.station_id.unique())
+    step = f.delta.to_numpy(float)
+    if hidden:
+        step = step - f.extra_pickups.to_numpy() + f.extra_returns.to_numpy()
+    step = step.reshape(len(ids), STEPS)
+    c = nt.C.reindex(ids).to_numpy(float)[:, None]
+    xs = np.arange(int(nt.C.max()) + 1, dtype=float)
+    x = np.broadcast_to(xs, (len(ids), len(xs))).copy()
+    fp = np.zeros_like(x)
+    fr = np.zeros_like(x)
+    for k in range(STEPS):
+        x = x + step[:, k:k + 1]
+        fp += np.maximum(-x, 0)
+        fr += np.maximum(x - c, 0)
+        x = np.clip(x, 0, c)
+    return ids, fp, fr
+
+
+def hindsight(nt: pd.DataFrame, flows: pd.DataFrame, budget: int, e: float = config.E_FAILED_PICKUP,
+              cost_f: float = config.F_FAILED_RETURN) -> pd.Series:
+    """Best 06:00 inventory knowing the morning, moving at most `budget` bikes (PLAN.md 14.3).
+
+    Start from obs06 clipped to [0, C]; move one bike at a time from the station that loses least to the
+    station that gains most, while that lowers e*FP + f*FR. Cost(x) is convex per station, so this is exact
+    for the budget. Returns the 06:00 start per station (feed it to replay directly, not start_inventory).
+    """
+    ids, fp, fr = cost_curves(nt, flows)
+    C = nt.C.reindex(ids).to_numpy(int)
+    cost = e * fp + cost_f * fr
+    cost[np.arange(cost.shape[1])[None, :] > C[:, None]] = np.inf       # above capacity: not allowed
+    x = nt.obs06.reindex(ids).clip(lower=0, upper=nt.C.reindex(ids)).to_numpy(int).copy()
+    rows = np.arange(len(ids))
+    pad = np.hstack([cost, np.full((len(ids), 1), np.inf)])               # x + 1 past max C
+    for _ in range(budget):
+        gain = cost[rows, x] - pad[rows, x + 1]                           # adding one bike at i
+        loss = np.where(x > 0, cost[rows, np.maximum(x - 1, 0)] - cost[rows, x], np.inf)   # removing one at j
+        i, j = int(np.argmax(gain)), int(np.argmin(loss))
+        if i == j:                                                        # same station: take the next best giver
+            loss[j] = np.inf
+            j = int(np.argmin(loss))
+        if gain[i] - loss[j] <= 1e-9:
+            break
+        x[i] += 1
+        x[j] -= 1
+    return pd.Series(x, index=ids, name="start")
+
+
 def score(fails: pd.DataFrame, moved: float = 0.0) -> dict:
     fp, fr = fails.failed_pickups.sum(), fails.failed_returns.sum()
     cost = config.E_FAILED_PICKUP * fp + config.F_FAILED_RETURN * fr + config.LAMBDA_PER_BIKE * moved

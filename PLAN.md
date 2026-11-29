@@ -138,7 +138,7 @@ Each decision has the reason behind it. If you want to change one, change it her
 | D11 | **Uncertainty `s_i` = standard deviation of each station's forecast errors on October 2026**, from a model trained on Nov 2025 → Sep 2026. Beta standard errors are reported for interpretation only | The LP needs the error on a single morning's prediction, which mostly comes from residual noise, not from uncertainty in the betas. Measuring it on unseen days makes it honest |
 | D12 | **Robust interval `[f_i − k·s_i, f_i + k·s_i]`, candidates `k ∈ {1, 2}`, chosen on the tuning mornings.** `k = 0` reported as a comparison line only | Choosing on the test days would be cheating. `k = 0` shows whether being robust actually helps |
 | D13 | **Costs: `e = 3`, `f = 1`, `λ = 1` ($ per failed pickup / failed return / bike moved).** Sensitivity: `e/f ∈ {2, 3, 5}`, `λ ∈ {0.5, 1, 2}`. Headline numbers are **raw failure counts** | ~$3 ≈ one lost ride; ~$1 ≈ a detour; ~$1 per bike moved (Bluebikes rebalancing paper). Raw counts don't depend on our prices |
-| D14 | **Greedy benchmark (ii):** rank by 8-week average net outflow, fill the top 10 outflow stations to capacity, empty the top 10 inflow stations to 0, routed with **the same heuristic and van budget** | The obvious rule an operator would use. Same routing means the only difference is which targets are chosen |
+| D14 | **Greedy benchmark (ii):** rank by 8-week average net outflow, fill the top **50** outflow stations to capacity, empty the top **50** inflow stations to 0, routed with **the same heuristic and van budget**. *(11-29: top 10 → 50. Top 10 moved ~16 bikes a night, as weak as Bluebikes; N chosen on the tuning days by failures from {10, 25, 50, 100, 150})* | The obvious rule an operator would use. Same routing means the only difference is which targets are chosen |
 | D15 | **Routing:** one depot at the trip-weighted centre of the stations; vans start and end there **empty**; drive time counts in the 6 h. **All vans are routed at the same time** (the van that is free soonest picks next, randomly among the 3 closest useful stations). 1,000 full fleet plans, keep the best total score. Replay starts from what the vans **actually reached**. Upgrades: local search, second depot location | Planning vans one by one is greedy: van 1 takes the best stations. No public depot address exists |
 | D16 | **Benchmark (i), Bluebikes' policy = the inventories we observed at 06:00.** All policies are replayed through the same 06–10 morning with no rebalancing during that window | Fair, like-for-like: "who sets the stations up better for the peak?" |
 | D17 | **Replay: steps of 8 or more bikes in 5 minutes are van moves and are removed** from the flows. Re-check against November's trips if they arrive | Data analysis, Section 7.1: below 8, a third to a half of the jumps are real rider rushes; at 8 and above the riders' share stops falling |
@@ -264,9 +264,9 @@ subject to  u_i ≥ (f_i + k·s_i) − y_i          u_i ≥ 0      worst-case fa
 
 - `½ Σ w_i` = number of bikes carried (each bike is counted once at pickup and once at drop-off).
 - `y_i` can be fractional. Round to integers, then fix the total so `Σ y_i = Σ b_i`.
-- **`M` (how many bikes the fleet can move in one shift)** is calibrated once. Run the routing
-  heuristic with no limit on targets, see how many bikes 4 vans actually move in 6 h, and use that
-  as `M`. Rescale it for 2/6/8 vans in the sweep. Re-calibrate when distances change (OSRM).
+- **`M` (how many bikes the fleet can move in one shift)** was chosen on the tuning days from a grid
+  (150–500 and no budget). *(11-29: no budget wins, so the LP runs without it; the routing's 6 h limit
+  is what caps the vans. Re-check on the van sweep and after OSRM.)*
 - Output: `y_i`, written into the instance's `target` column (replacing the stand-in), with `move = y_i − b_i`.
 - Solver: `scipy.optimize.linprog(method="highs")`. About 580 stations × 4 variables, which solves in under a second.
 - Simplification to state: the LP uses the **net** flow over the whole window, not the order of
@@ -312,11 +312,11 @@ Report "share of the LP's plan the vans delivered".
 - **(i) Bluebikes' actual policy:** starting inventory = `obs06_i`, the bike counts we logged at 06:00.
   Section 7.2 shows their vans essentially don't work at night, so this is "the system after no
   overnight rebalancing". Our night shift is a different way of operating, not a copy of theirs.
-- **(ii) Greedy:** rank stations by the 8-week-average net outflow. Targets: the 10 with the
-  largest outflow → full (`C_i`), the 10 with the largest inflow → 0 bikes, everything else
-  unchanged. The bike total must balance: if the bikes removed from the 10 don't fill the other
-  10, fill the most extreme first. Route it with **the same heuristic and van budget**. If it can't
-  reach all 20 stations, do the most extreme first.
+- **(ii) Greedy:** rank stations by the 8-week-average net outflow. Targets: the 50 with the
+  largest outflow → full (`C_i`), the 50 with the largest inflow → 0 bikes (D14, 11-29: was 10), everything else
+  unchanged. The bike total must balance: if the bikes removed from one group don't fill the other
+  group, fill the most extreme first. Route it with **the same heuristic and van budget**. If it can't
+  reach all 100 stations, do the most extreme first.
 - **Comparison lines in the results:** our plan with `k = 0` (trust the forecast) and our plan
   with the chosen `k`.
 
@@ -574,11 +574,14 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
   - *Note:* stand-in forecast in `model/forecast.py`; with perfect vans and no budget, test failures drop from 1,331/1,706 to 742/1,057 (FP/FR, 7 mornings).
 - [x] `model/routing.py`: depot (trip-weighted centre), simultaneous randomized nearest neighbour, 1,000 plans, return to depot empty (done 11-28, Gianluca + Claude)
   - *Note:* depot = MIT at Mass Ave / Amherst St; 4 vans move 178–326 bikes a night (62–86% of the LP's plan, no budget yet).
-- [ ] Calibrate `M` (bikes the fleet can move in a shift) with the routing heuristic
-  - *Note (11-29, open):* §4.5 rule gives M = 217 (median of tuning nights), but M = 217 is worse than no budget on test (FP/FR 883/1,233 vs 830/1,167); see Section 14. `config.M_BIKES` left at None.
-- [ ] `model/benchmarks.py`: greedy (ii), routed with the same heuristic
-- [ ] `model/run_experiments.py`: all policies × test mornings → `results/main_table.csv`
-- [ ] **First full results table** (ours vs greedy vs Bluebikes)
+- [x] Calibrate `M` (bikes the fleet can move in a shift) with the routing heuristic (done 11-29, Gianluca + Claude)
+  - *Note:* grid M ∈ {150…500} on tuning days: no budget is best (cost 2,399 vs ≥ 2,422), so `M_BIKES = None`; the 6 h van time is the real limit (`results/m_calibration.csv`).
+- [x] `model/benchmarks.py`: greedy (ii), routed with the same heuristic (done 11-29, Gianluca + Claude)
+  - *Note:* top 50 (D14): test FP/FR 1,191/1,398 vs ours 842/1,181 vs Bluebikes 1,331/1,706.
+- [x] `model/run_experiments.py`: all policies × test mornings → `results/main_table.csv` (done 11-29, Gianluca + Claude)
+  - *Note:* policies Bluebikes, greedy, LP k = 0/1/2, hindsight (`evaluate.hindsight`); ~6 min; also `results/runs.csv`, `station_failures.parquet`.
+- [x] **First full results table** (ours vs greedy vs Bluebikes) (done 11-29, Gianluca + Claude)
+  - *Note:* test FP/FR: Bluebikes 1,331/1,706, greedy 1,188/1,401, LP k = 1 830/1,167, hindsight 192/613. On tuning, k = 1 wins on failures but k = 0 on cost incl. bikes moved.
 
 ### Phase 2: forecast upgrade (target Tue Dec 1)
 - [ ] `model/weather.py`: download Open-Meteo historical forecasts Nov 2025 → Dec 2026, save `data/weather/forecast_daily.csv`
@@ -705,14 +708,8 @@ of the report becomes the comparison between those methods.
    positive and moves ≤ the bikes our vans moved that night.
 
 ### 14.4 Open issues to look at first
-- **M (van budget):**
-  - The §4.5 rule (median of bikes moved on the tuning nights, no budget) gives M = 217.
-  - But a budget of 217 is worse than none: the LP then asks for less, and the vans move fewer bikes in total.
-  - Options:
-    - (a) Iterate: solve the LP with M, route, set M = bikes actually moved, repeat.
-    - (b) Pick M on the tuning days from a grid (e.g. 200–400).
-    - (c) Replace M with a time budget (fixed-charge MIP in Phase 3b).
-  - Decide, then update §4.5 and `config.M_BIKES`.
+- **M (van budget): decided 11-29, option (b).** Grid on tuning days → no budget is best; a bike budget
+  only makes the LP ask for less. A time budget comes with the fixed-charge MIP (Phase 3b).
 - **λ = f = 1:** removing a bike from a full station costs as much as it saves, so the LP is indifferent there.
   On Nov 17, λ ∈ {0.5, 1, 2} gave the same plan. Worth one sentence in the report, or re-check with the sweep.
 - **Routing:**
@@ -723,11 +720,9 @@ of the report becomes the comparison between those methods.
 - Notation: in code the forecast is `fc` / `f`, the return cost `cost_f`. The slides use fᵢ for both: rename the forecast (e.g. d̂ᵢ) in the report.
 
 ### 14.5 Next steps: resume from the checklist
-**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is "Calibrate `M`" (see 14.4). Below is a summary of what's ahead.
+**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is Phase 2 (`model/weather.py`). Below is a summary of what's ahead.
 
 1. **Finish Phase 1:**
-   - decide M (14.4);
-   - `model/benchmarks.py`: greedy (ii), routed with the same heuristic;
    - `model/run_experiments.py` → `results/main_table.csv` (Bluebikes vs greedy vs ours, plus the hindsight line).
 2. Phase 2 (OLS forecast, choose k) and Phase 3 (censoring, OSRM, sweeps).
 3. **Phase 3b, optimization methods (D25), once the project is complete.** Each one is a comparison on the same instances. Report optimality gap, time and failures:
