@@ -1,0 +1,7 @@
+stations,model,n_station_days,MAE,RMSE,bias,MAE_vs_baseline,RMSE_vs_baseline
+all stations,8-week baseline,13150,2.2377,3.3859,0.005,0.0,0.0
+all stations,hybrid OLS (+ fallback),13150,2.2116,3.2541,0.033,-0.0116,-0.0389
+OLS stations,8-week baseline,9534,2.7565,3.8532,-0.0305,0.0,0.0
+OLS stations,hybrid OLS (+ fallback),9534,2.7206,3.6933,0.0081,-0.013,-0.0415
+fallback stations,8-week baseline,3616,0.8697,1.5954,0.0986,0.0,0.0
+fallback stations,hybrid OLS (+ fallback),3616,0.8697,1.5954,0.0986,0.0,0.0

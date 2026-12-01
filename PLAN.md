@@ -134,7 +134,7 @@ Each decision has the reason behind it. If you want to change one, change it her
 | D7 | **One repo, no fixed owners.** Whoever is free takes the next open checklist item | Team choice |
 | D8 | **Learn from trips (Nov 2025 → Oct 2026); test on the weekday mornings we logged in November** | Testing needs 2am bike counts, which only our logs have. Testing on later days than all the training data is the cleanest out-of-sample setup |
 | D9 | **Censoring correction: learn each station's typical empty/full pattern from the November logs and apply it to the earlier trip data**, capped at ×3, valets excluded. Upgrade, not in the first version. If November's trips arrive in time, redo it with matched days | It's the only way to correct for hidden demand without days that have both trips and logs. The first version without it gives a "before vs after" comparison |
-| D10 | **Forecast: one OLS regression per station** on 06–10 net outflow. Inputs: rain (0/1), temperature, day-of-week dummies (Monday = baseline), school in session (0/1). Holidays excluded. No month variable. Small stations fall back to the 8-week average | Matches the interim report and is easy to explain. ~200 mornings per station is plenty for ~7 coefficients |
+| D10 | **Forecast: one OLS regression per station** on 06–10 net outflow. Inputs: rain (0/1), temperature, day-of-week dummies (Monday = baseline), school in session (0/1). Holidays excluded. No month variable. Small stations fall back to the 8-week average. *(11-29: **hybrid**: the 8-week average before the month sets the level, the OLS fits the difference from it, with temperature and school as differences from that window; trained from Jan 2026. Plain OLS was worse than the average on October: MAE +5%, RMSE +13%)* | Matches the interim report and is easy to explain. ~200 mornings per station is plenty for ~7 coefficients |
 | D11 | **Uncertainty `s_i` = standard deviation of each station's forecast errors on October 2026**, from a model trained on Nov 2025 → Sep 2026. Beta standard errors are reported for interpretation only | The LP needs the error on a single morning's prediction, which mostly comes from residual noise, not from uncertainty in the betas. Measuring it on unseen days makes it honest |
 | D12 | **Robust interval `[f_i − k·s_i, f_i + k·s_i]`, candidates `k ∈ {1, 2}`, chosen on the tuning mornings.** `k = 0` reported as a comparison line only | Choosing on the test days would be cheating. `k = 0` shows whether being robust actually helps |
 | D13 | **Costs: `e = 3`, `f = 1`, `λ = 1` ($ per failed pickup / failed return / bike moved).** Sensitivity: `e/f ∈ {2, 3, 5}`, `λ ∈ {0.5, 1, 2}`. Headline numbers are **raw failure counts** | ~$3 ≈ one lost ride; ~$1 ≈ a detour; ~$1 per bike moved (Bluebikes rebalancing paper). Raw counts don't depend on our prices |
@@ -159,9 +159,9 @@ Each decision has the reason behind it. If you want to change one, change it her
 
 | Role | Days | Used for |
 |---|---|---|
-| **Training the forecast** | Weekdays Nov 1, 2025 → Sep 30, 2026 (trips) | Learn the regression coefficients |
+| **Training the forecast** | Weekdays Jan 1 → Sep 30, 2026 (trips) *(11-29: hybrid needs 8 weeks of history)* | Learn the regression coefficients |
 | **Validating the forecast** | Weekdays in October 2026 (trips) | Measure forecast error → `s_i`. Compare the regression with the 8-week-average baseline |
-| **Final forecast model** | Weekdays Nov 2025 → Oct 2026 | Retrain on everything to forecast the November mornings |
+| **Final forecast model** | Weekdays Jan → Oct 2026 | Retrain on everything to forecast the November mornings |
 | **Tuning `k`** | **Nov 12, 13, 16** (logs) | Choose `k ∈ {1, 2}`. Nov 10 is excluded (morning missing from the logs) and Nov 11 (Veterans Day, a federal holiday). *(11-27: Nov 16 replaces Nov 14, a Saturday)* |
 | **Testing** | **Nov 17–20, Nov 23–25, Nov 30, Dec 1–3** (logs), 11 mornings | Headline results. Thanksgiving (Nov 26) and Nov 27 excluded |
 
@@ -189,7 +189,7 @@ state it. If the result is close, prefer `k = 1`.
 deviation, of net outflow 06–10 over the last 8 weeks of weekday trips. This is also the
 **baseline** the regression must beat.
 
-**Upgrade: OLS per station.** For station *i* on morning *t*:
+**Upgrade: OLS per station.** *(11-29: built as a hybrid, see D10 and `model/forecast.py`: the left side is net outflow minus the 8-week average, temp and school enter as differences from that window.)* For station *i* on morning *t*:
 
 ```
 net_outflow_it = β0 + β1·rain_t + β2·temp_t + β3·tue_t + β4·wed_t + β5·thu_t + β6·fri_t + β7·school_t + ε_it
@@ -584,13 +584,20 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
   - *Note:* test FP/FR: Bluebikes 1,331/1,706, greedy 1,188/1,401, LP k = 1 830/1,167, hindsight 192/613. On tuning, k = 1 wins on failures but k = 0 on cost incl. bikes moved.
 
 ### Phase 2: forecast upgrade (target Tue Dec 1)
-- [ ] `model/weather.py`: download Open-Meteo historical forecasts Nov 2025 → Dec 2026, save `data/weather/forecast_daily.csv`
-- [ ] School flag dates checked against MIT/BU calendars
-- [ ] `model/forecast.py`: OLS per station (rain, temp, weekday dummies, school), small-station fallback
-- [ ] Validate on October: MAE/RMSE vs 8-week baseline → `results/forecast_validation.csv`
-- [ ] `s_i` from October errors; refit on all trips; forecast November mornings
-- [ ] Save coefficients + standard errors; pick 2–3 example stations for the report
-- [ ] Choose `k ∈ {1, 2}` on Nov 12, 13, 16; re-run main results with the OLS forecast and chosen `k` (plus `k = 0` line)
+- [x] `model/weather.py`: download Open-Meteo historical forecasts Nov 2025 → Dec 2026, save `data/weather/forecast_daily.csv` (done 11-29, Gianluca + Claude)
+  - *Note:* 398 days, 26 rainy mornings; Nov 30 – Dec 3 come from the live forecast API: re-run after Dec 3.
+- [x] School flag dates checked against MIT/BU calendars (done 11-29, Gianluca + Claude)
+  - *Note:* no change: BU starts Sep 2 / Jan 20; finals end Dec 19 (2025), Dec 18 (2026); May 15 sits between BU (May 8) and MIT (May 20).
+- [x] `model/forecast.py`: OLS per station (rain, temp, weekday dummies, school), small-station fallback (done 11-29, Gianluca + Claude)
+  - *Note:* hybrid version (D10); 463 OLS stations, 167 fallback; `forecast.ols(d)` gives f, s.
+- [x] Validate on October: MAE/RMSE vs 8-week baseline → `results/forecast_validation.csv` (done 11-29, Gianluca + Claude)
+  - *Note:* hybrid MAE −1.2%, RMSE −3.9% vs the baseline; plain OLS +5% / +13%.
+- [x] `s_i` from October errors; refit on all trips; forecast November mornings (done 11-29, Gianluca + Claude)
+  - *Note:* median s 2.3 vs 2.5 for the baseline.
+- [x] Save coefficients + standard errors; pick 2–3 example stations for the report (done 11-29, Gianluca + Claude)
+  - *Note:* `results/forecast_coefficients.csv`. Rain: MIT Vassar −12 bikes, Kendall T +9; school: MIT Carleton −8.6.
+- [x] Choose `k ∈ {1, 2}` on Nov 12, 13, 16; re-run main results with the OLS forecast and chosen `k` (plus `k = 0` line) (done 11-29, Gianluca + Claude)
+  - *Note:* k = 1 wins on tuning (failures and cost). Test FP/FR 890/1,195 vs 830/1,167 with the baseline forecast (`results/main_table_baseline_forecast.csv`): the better forecast doesn't help the plan.
 
 ### Phase 3: other upgrades + sensitivity (target Thu Dec 3)
 - [ ] `model/censoring.py`: run `merge.py`, apply November empty/full shares to trips (cap ×3), refit forecast, before/after numbers
@@ -720,7 +727,7 @@ of the report becomes the comparison between those methods.
 - Notation: in code the forecast is `fc` / `f`, the return cost `cost_f`. The slides use fᵢ for both: rename the forecast (e.g. d̂ᵢ) in the report.
 
 ### 14.5 Next steps: resume from the checklist
-**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is Phase 2 (`model/weather.py`). Below is a summary of what's ahead.
+**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is Phase 3 (`model/censoring.py`). Below is a summary of what's ahead.
 
 1. **Finish Phase 1:**
    - `model/run_experiments.py` → `results/main_table.csv` (Bluebikes vs greedy vs ours, plus the hindsight line).

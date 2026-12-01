@@ -3,7 +3,8 @@
 Policies, every one replayed through the same 06-10 morning with hidden demand (D16, D23):
     bluebikes     benchmark (i): the 06:00 inventory we logged, no overnight moves
     greedy        benchmark (ii): top GREEDY_TOP_N fill/empty rule, routed (D14)
-    lp_k{k}       our robust LP (no bike budget, 11-29) at each k in --k, routed
+    lp_k{k}       our robust LP (no bike budget, 11-29) at each k in --k, routed; forecast = hybrid OLS
+                  (--forecast baseline: the 8-week average)
     hindsight     knows the morning; best 06:00 inventory moving as many bikes as lp_k{config.K} did (14.3)
 All routed policies use the same vans, shift and heuristic (routing.route, ROUTING_TRIES plans).
 
@@ -24,13 +25,13 @@ import pandas as pd
 
 from model import config, evaluate, lp, routing
 from model.benchmarks import greedy_targets
-from model.forecast import baseline
+from model.forecast import baseline, ols
 from model.log_flows import load as load_flows
 
 
-def run(days: list[date], ks: list[float], tries: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+def run(days: list[date], ks: list[float], tries: int, forecast: str = "ols") -> tuple[pd.DataFrame, pd.DataFrame]:
     flows = load_flows()
-    fc = baseline(days[0])
+    base = baseline(days[0])                 # 8-week average: greedy's ranking (D14), and the LP if forecast = baseline
     net, runs, fails = None, [], []
 
     def record(d, policy, start, inst, fd, stats):
@@ -42,11 +43,12 @@ def run(days: list[date], ks: list[float], tries: int) -> tuple[pd.DataFrame, pd
 
     for d in days:
         t0 = time.time()
-        inst = lp.instance(d, fc)
+        inst = lp.instance(d, base)
+        inst_lp = lp.instance(d, ols(d)) if forecast == "ols" else inst
         fd = flows[flows.date == d]
         record(d, "bluebikes", evaluate.start_inventory(inst), inst, fd, {"bikes_moved": 0})
 
-        plans = [("greedy", greedy_targets(inst))] + [(f"lp_k{k:g}", lp.solve(inst, k=k, M=None)) for k in ks]
+        plans = [("greedy", greedy_targets(inst))] + [(f"lp_k{k:g}", lp.solve(inst_lp, k=k, M=None)) for k in ks]
         moved_main = None
         for name, sol in plans:
             net = net if net is not None and net.ids.equals(sol.index) else routing.network(sol.index)
@@ -83,11 +85,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--k", type=float, nargs="+", default=[0] + config.K_CANDIDATES)
     ap.add_argument("--tries", type=int, default=config.ROUTING_TRIES)
+    ap.add_argument("--forecast", choices=["ols", "baseline"], default="ols")
     a = ap.parse_args()
     nights = pd.read_parquet(config.OUT / "night_inventory.parquet", columns=["date"])
     logged = set(pd.to_datetime(nights.date).dt.date) & set(load_flows().date)
     days = [d for d in sorted(config.TUNING_DAYS + config.TEST_DAYS) if d in logged]
-    runs, fails = run(days, a.k, a.tries)
+    runs, fails = run(days, a.k, a.tries, a.forecast)
     config.RESULTS.mkdir(exist_ok=True)
     runs.to_csv(config.RESULTS / "runs.csv", index=False)
     fails.round(3).to_parquet(config.RESULTS / "station_failures.parquet", index=False)
