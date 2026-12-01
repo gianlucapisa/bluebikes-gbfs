@@ -144,7 +144,7 @@ Each decision has the reason behind it. If you want to change one, change it her
 | D17 | **Replay: steps of 8 or more bikes in 5 minutes are van moves and are removed** from the flows. Re-check against November's trips if they arrive | Data analysis, Section 7.1: below 8, a third to a half of the jumps are real rider rushes; at 8 and above the riders' share stops falling |
 | D18 | **Valet stations are excluded everywhere** (forecast, LP, routing, test). Rule: median weekday 06–10 net inflow > capacity in the October trips. Result: **Ames St at Main St** and **Longwood Ave at Binney St** | Staff handle the overflow, so the feed is wrong there. Bluebikes' valet page lists exactly these two (Mon–Fri 7am–7pm) |
 | D19 | **Weather: Open-Meteo Historical Forecast API**, one central Boston point. `rain = 1` if forecast 06–10 precipitation ≥ 1 mm; `temp` = mean forecast 06–10 temperature (°C) | Uses forecasts, not what actually happened, so no look-ahead bias. Free, no API key |
-| D20 | **Distances: straight-line × 1.3 for the first version; real OSRM road times as an early upgrade** | The bridges over the Charles matter for routing, and the upgrade is cheap (download once, save in the repo) |
+| D20 | **Distances: straight-line × 1.3 for the first version; real OSRM road times as an early upgrade** *(11-30: OSRM road km at the D6 speed is now the default, `config.DISTANCES`)* | The bridges over the Charles matter for routing, and the upgrade is cheap (download once, save in the repo) |
 | D21 | **School flag:** 1 on weekdays during term: Fall 2025 (→ Dec 19, 2025), Spring 2026 (Jan 20 → May 15), Fall 2026 (Sep 2 → Dec 18); 0 during winter and summer breaks. Check against MIT/BU calendars | Students are a big share of Boston riders. A shared flag captures season better than month dummies with only 12 months of data |
 | D22 | **Timeline:** first end-to-end version by Sun Nov 29, freeze Thu Dec 3, write Dec 4–6, submit Mon Dec 7. Upgrades are optional and dropped if late | Section 11 |
 | D23 | **Add back hidden demand in the replay (in the first version)**: in 5-minute steps when the real station was empty (or full), add the pickups (or returns) that riders typically attempt at that station and hour. Confirmed 11-27. The proper method (censored likelihood, Section 5.4) is an upgrade once November's trips arrive | Without it, Bluebikes' policy scores ~0 failures by construction and benchmark (i) is meaningless |
@@ -600,12 +600,18 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
   - *Note:* k = 1 wins on tuning (failures and cost). Test FP/FR 890/1,195 vs 830/1,167 with the baseline forecast (`results/main_table_baseline_forecast.csv`): the better forecast doesn't help the plan.
 
 ### Phase 3: other upgrades + sensitivity (target Thu Dec 3)
-- [ ] `model/censoring.py`: run `merge.py`, apply November empty/full shares to trips (cap ×3), refit forecast, before/after numbers
-- [ ] Use corrected rates for the hidden-demand additions in the replay
-- [ ] OSRM road-time matrix downloaded once → `data/distances_osrm.parquet`; re-run routing; compare
-- [ ] Sweep vans {2, 4, 6, 8}: chart failures vs vans, ours vs greedy
-- [ ] Sweep `e/f` {2, 3, 5} and `λ` {0.5, 1, 2}
-- [ ] `k` chart (0, 1, 2) on test days
+- [x] `model/censoring.py`: run `merge.py`, apply November empty/full shares to trips (cap ×3), refit forecast, before/after numbers (done 11-30, Gianluca + Claude)
+  - *Note:* morning demand +7% pickups, +11% returns (up to +70% at Boylston T); `results/censoring_uplift.csv`; on by default (`config.CENSORING`).
+- [x] Use corrected rates for the hidden-demand additions in the replay (done 11-30, Gianluca + Claude)
+  - *Note:* every policy scores more failures, same ranking: ours −32%, greedy −15% vs Bluebikes (7,485); old table in `results/main_table_no_censoring.csv`.
+- [x] OSRM road-time matrix downloaded once → `data/distances_osrm.parquet`; re-run routing; compare (done 11-30, Gianluca + Claude)
+  - *Note:* `model/osrm.py`; road/straight median 1.33 (1.40 under 3 km); still 20 km/h. Ours 5,122 vs 5,081 straight: tiny; OSRM is now the default.
+- [x] Sweep vans {2, 4, 6, 8}: chart failures vs vans, ours vs greedy (done 12-01, Gianluca + Claude)
+  - *Note:* `model/sweeps.py` → `results/sweeps.csv`. Ours −20/−32/−39/−41% vs Bluebikes; greedy flat at −12/−15%. Ours with 2 vans beats greedy with 8. Chart in Phase 5.
+- [x] Sweep `e/f` {2, 3, 5} and `λ` {0.5, 1, 2} (done 12-01, Gianluca + Claude)
+  - *Note:* results barely move (−31 to −33%); the plan is robust to our prices.
+- [x] `k` chart (0, 1, 2) on test days (done 12-01, Gianluca + Claude)
+  - *Note:* data in `results/sweep_k.csv`: −26 / −32 / −23%; k = 2 asks more than the vans can deliver (42%). Chart in Phase 5.
 - [ ] (if time) local search on routes; second depot location
 
 ### Phase 3b: optimization methods (D25, starts once Phases 1–3 are done; in priority order, drop from the bottom if late)
@@ -727,7 +733,7 @@ of the report becomes the comparison between those methods.
 - Notation: in code the forecast is `fc` / `f`, the return cost `cost_f`. The slides use fᵢ for both: rename the forecast (e.g. d̂ᵢ) in the report.
 
 ### 14.5 Next steps: resume from the checklist
-**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is Phase 3 (`model/censoring.py`). Below is a summary of what's ahead.
+**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is Phase 3b (hindsight write-up, then `model/scenarios.py`). Below is a summary of what's ahead.
 
 1. **Finish Phase 1:**
    - `model/run_experiments.py` → `results/main_table.csv` (Bluebikes vs greedy vs ours, plus the hindsight line).

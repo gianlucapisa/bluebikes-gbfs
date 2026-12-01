@@ -24,6 +24,7 @@ N_VANS = 4
 VAN_CAPACITY = 20          # bikes per van
 VAN_KMH = 20.0             # on road distance, incl. traffic
 ROAD_FACTOR = 1.3          # road km = straight km x 1.3 until OSRM (D20)
+DISTANCES = "osrm"          # routing distances: "straight" (x ROAD_FACTOR) or "osrm" (model/osrm.py)
 STOP_MIN = 5.0             # fixed minutes per stop
 PER_BIKE_MIN = 0.5         # minutes per bike loaded or unloaded
 
@@ -40,6 +41,7 @@ M_BIKES = None             # no bike budget: best on the tuning days (11-29, res
 # ---------------------------------------------------------------- data cleaning
 VAN_MOVE_THRESHOLD = 8     # |Δ| >= 8 bikes in one 5-min step = van move, removed (D17)
 CENSORING_CAP = 3.0        # max demand inflation factor (D9)
+CENSORING = True           # use censoring-corrected trips in the forecast and hidden demand (Phase 3, model/censoring.py)
 BASELINE_WEEKS = 8         # stand-in forecast: mean/std over the last 8 weeks of weekdays
 
 # ---------------------------------------------------------------- routing (D15)

@@ -72,6 +72,11 @@ def typical_rates(before: date) -> pd.DataFrame:
     days = [d for d in days if is_model_day(d)]
     m = h[h.date.isin(days) & h.hour.between(config.MORNING[0], config.MORNING[1] - 1)]
     r = m.groupby(["station_id", "hour"])[["pickups", "returns"]].sum() / len(days)
+    if config.CENSORING:                                  # riders who found the station empty/full (4.4)
+        from model.censoring import factors
+        f = factors().set_index(["station_id", "hour"])
+        r["pickups"] *= f.pick_factor.reindex(r.index).fillna(1.0)
+        r["returns"] *= f.ret_factor.reindex(r.index).fillna(1.0)
     return r.rename(columns={"pickups": "pick_rate", "returns": "ret_rate"}).reset_index()
 
 

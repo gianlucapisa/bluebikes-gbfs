@@ -54,7 +54,8 @@ class Network:
 def network(ids: pd.Index) -> Network:
     """Drive-time matrix over `ids` and the depot (station nearest the trip-weighted centre)."""
     ids = pd.Index(ids)
-    d = pd.read_parquet(config.OUT / "distances.parquet", columns=["from_id", "to_id", "minutes"])
+    from model.osrm import distances
+    d = distances()
     d = d[d.from_id.isin(ids) & d.to_id.isin(ids)]
     T = d.pivot(index="from_id", columns="to_id", values="minutes").reindex(index=ids, columns=ids)
     T = T.fillna(0.0).to_numpy(float)                      # diagonal is missing -> 0
@@ -178,7 +179,8 @@ def score(reached, b, C, lo, hi, e=config.E_FAILED_PICKUP, cost_f=config.F_FAILE
 
 
 def route(sol: pd.DataFrame, net: Network | None = None, tries=config.ROUTING_TRIES,
-          seed=config.SEED, **kw) -> dict:
+          seed=config.SEED, e=config.E_FAILED_PICKUP, cost_f=config.F_FAILED_RETURN,
+          lam=config.LAMBDA_PER_BIKE, **kw) -> dict:
     """Best of `tries` fleet plans for targets sol.y. sol: index station_id, columns b, C, y, lo, hi."""
     net = net or network(sol.index)
     s = sol.reindex(net.ids)
@@ -190,7 +192,7 @@ def route(sol: pd.DataFrame, net: Network | None = None, tries=config.ROUTING_TR
         if max(plan.clocks) > SHIFT_MIN + 1e-9:   # a van back after 06:00: plan not allowed
             late += 1
             continue
-        sc = score(b + plan.delivered, b, C, lo, hi, moved=plan.moved)
+        sc = score(b + plan.delivered, b, C, lo, hi, e=e, cost_f=cost_f, lam=lam, moved=plan.moved)
         scores.append(sc)
         if sc > best_score:
             best, best_score = plan, sc

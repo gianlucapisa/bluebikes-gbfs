@@ -41,8 +41,9 @@ FINAL = (date(2026, 1, 1), date(2026, 10, 31))
 
 
 def _morning_flows() -> pd.DataFrame:
-    m = pd.read_parquet(config.OUT / "morning_flows.parquet",
-                        columns=["station_id", "date", "pickups", "returns", "net_outflow"])
+    """06-10 flows per station x day; censoring-corrected (model/censoring.py) when config.CENSORING."""
+    name = "morning_flows_corrected.parquet" if config.CENSORING else "morning_flows.parquet"
+    m = pd.read_parquet(config.OUT / name, columns=["station_id", "date", "pickups", "returns", "net_outflow"])
     m["date"] = pd.to_datetime(m["date"]).dt.date
     return m
 
