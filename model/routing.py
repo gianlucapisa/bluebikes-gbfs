@@ -180,8 +180,9 @@ def score(reached, b, C, lo, hi, e=config.E_FAILED_PICKUP, cost_f=config.F_FAILE
 
 def route(sol: pd.DataFrame, net: Network | None = None, tries=config.ROUTING_TRIES,
           seed=config.SEED, e=config.E_FAILED_PICKUP, cost_f=config.F_FAILED_RETURN,
-          lam=config.LAMBDA_PER_BIKE, **kw) -> dict:
-    """Best of `tries` fleet plans for targets sol.y. sol: index station_id, columns b, C, y, lo, hi."""
+          lam=config.LAMBDA_PER_BIKE, score_fn=None, **kw) -> dict:
+    """Best of `tries` fleet plans for targets sol.y. sol: index station_id, columns b, C, y, lo, hi.
+    score_fn(reached, moved) -> score replaces the robust score (e.g. the stochastic LP's expected cost)."""
     net = net or network(sol.index)
     s = sol.reindex(net.ids)
     b, C, lo, hi = (s[c].to_numpy(float) for c in ("b", "C", "lo", "hi"))
@@ -189,10 +190,11 @@ def route(sol: pd.DataFrame, net: Network | None = None, tries=config.ROUTING_TR
     best, best_score, scores, late = None, -np.inf, [], 0
     for i in range(tries):
         plan = build_plan(move, b.astype(int), C.astype(int), net, np.random.default_rng(seed + i), **kw)
-        if max(plan.clocks) > SHIFT_MIN + 1e-9:   # a van back after 06:00: plan not allowed
+        if max(plan.clocks) > kw.get("shift", SHIFT_MIN) + 1e-9:   # a van back after the shift ends: not allowed
             late += 1
             continue
-        sc = score(b + plan.delivered, b, C, lo, hi, e=e, cost_f=cost_f, lam=lam, moved=plan.moved)
+        sc = score_fn(b + plan.delivered, plan.moved) if score_fn else \
+            score(b + plan.delivered, b, C, lo, hi, e=e, cost_f=cost_f, lam=lam, moved=plan.moved)
         scores.append(sc)
         if sc > best_score:
             best, best_score = plan, sc

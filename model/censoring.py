@@ -23,11 +23,11 @@ from model import config
 PATH = config.OUT / "morning_flows_corrected.parquet"
 
 
-def factors() -> pd.DataFrame:
-    """pick_factor, ret_factor per station_id x hour (06-09)."""
+def factors(window=config.MORNING) -> pd.DataFrame:
+    """pick_factor, ret_factor per station_id x hour in the window (06-09 by default)."""
     from model.valets import load_valet_ids
     tau = pd.read_csv(config.OUT / "tau_station_dow_hour.csv", dtype={"station_id": str})
-    tau = tau[(tau.dow < 5) & tau.hour.between(config.MORNING[0], config.MORNING[1] - 1)]
+    tau = tau[(tau.dow < 5) & tau.hour.between(window[0], window[1] - 1)]
     t = tau.groupby(["station_id", "hour"])[["share_empty", "share_full"]].mean().reset_index()
     floor = 1 / config.CENSORING_CAP
     t["pick_factor"] = 1 / np.maximum(1 - t.share_empty, floor)

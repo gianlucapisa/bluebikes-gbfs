@@ -15,6 +15,9 @@ TZ = "America/New_York"
 # ---------------------------------------------------------------- time windows (local hours, [start, end))
 SHIFTS = [(0, 6)]          # D2/D3: list of van shifts; first version = one night shift
 MORNING = (6, 10)          # D2: peak the shift protects
+DAY = (6, 24)              # two-stage model: morning 06-12, midday shift at 12:00, evening 12-24
+MIDDAY = 12                # hour of the second-stage (midday) rebalancing
+MIDDAY_SHIFT_MIN = 360     # midday van shift 12-18: same vans, crew and hours as the night (12-02)
 STEP_MIN = 5               # GBFS logging interval
 INVENTORY_HOUR = 2         # b_i and C_i are read at 02:00 (Section 4)
 OBS_HOUR = 6               # obs06_i, benchmark (i) (D16)
@@ -37,6 +40,8 @@ LAMBDA_PER_BIKE = 1.0      # λ, per bike moved
 K_CANDIDATES = [1, 2]      # chosen on the tuning mornings
 K = 1                      # Phase 1 default until tuning is done
 M_BIKES = None             # no bike budget: best on the tuning days (11-29, results/m_calibration.csv); the 6 h shift caps the vans
+SLP_WINDOW = "all"         # scenarios for the stochastic LP: last 8 / 16 weeks of trips, or "all" (chosen on tuning days)
+SLP_CENTER = True          # centre each station's scenarios on the forecast f (same information as the robust LP)
 
 # ---------------------------------------------------------------- data cleaning
 VAN_MOVE_THRESHOLD = 8     # |Δ| >= 8 bikes in one 5-min step = van move, removed (D17)

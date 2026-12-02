@@ -4,6 +4,7 @@ Policies, every one replayed through the same 06-10 morning with hidden demand (
     bluebikes     benchmark (i): the 06:00 inventory we logged, no overnight moves
     greedy        benchmark (ii): top GREEDY_TOP_N fill/empty rule, routed (D14)
     lp_k{k}       our robust LP (no bike budget, 11-29) at each k in --k, routed; forecast = hybrid OLS
+    slp           scenario (stochastic) LP on past mornings (model/stochastic.py), routed with its own score
                   (--forecast baseline: the 8-week average)
     hindsight     knows the morning; best 06:00 inventory moving as many bikes as lp_k{config.K} did (14.3)
 All routed policies use the same vans, shift and heuristic (routing.route, ROUTING_TRIES plans).
@@ -23,14 +24,16 @@ from datetime import date
 
 import pandas as pd
 
-from model import config, evaluate, lp, routing
+from model import config, evaluate, lp, routing, stochastic
 from model.benchmarks import greedy_targets
 from model.forecast import baseline, ols
 from model.log_flows import load as load_flows
 
 
-def run(days: list[date], ks: list[float], tries: int, forecast: str = "ols") -> tuple[pd.DataFrame, pd.DataFrame]:
+def run(days: list[date], ks: list[float], tries: int, forecast: str = "ols",
+        slp_windows: tuple = (config.SLP_WINDOW,)) -> tuple[pd.DataFrame, pd.DataFrame]:
     flows = load_flows()
+    scen = {w: stochastic.scenario_set(w) for w in slp_windows}
     base = baseline(days[0])                 # 8-week average: greedy's ranking (D14), and the LP if forecast = baseline
     net, runs, fails = None, [], []
 
@@ -49,10 +52,11 @@ def run(days: list[date], ks: list[float], tries: int, forecast: str = "ols") ->
         record(d, "bluebikes", evaluate.start_inventory(inst), inst, fd, {"bikes_moved": 0})
 
         plans = [("greedy", greedy_targets(inst))] + [(f"lp_k{k:g}", lp.solve(inst_lp, k=k, M=None)) for k in ks]
+        plans += [("slp" if len(scen) == 1 else f"slp_{w}", stochastic.solve(inst_lp, s)) for w, s in scen.items()]
         moved_main = None
         for name, sol in plans:
             net = net if net is not None and net.ids.equals(sol.index) else routing.network(sol.index)
-            res = routing.route(sol, net, tries=tries)
+            res = routing.route(sol, net, tries=tries, score_fn=stochastic.score_fn(sol) if "G" in sol.attrs else None)
             routing.check(res, sol)
             st = res["stats"]
             record(d, name, evaluate.start_inventory(inst, res["reached"]), inst, fd,
@@ -88,12 +92,14 @@ if __name__ == "__main__":
     ap.add_argument("--forecast", choices=["ols", "baseline"], default="ols")
     ap.add_argument("--distances", choices=["osrm", "straight"], default=config.DISTANCES)
     ap.add_argument("--tag", default="", help="suffix for the output files, e.g. _straight")
+    ap.add_argument("--slp-window", nargs="+", default=[config.SLP_WINDOW], choices=list(stochastic.WINDOWS))
+    ap.add_argument("--tuning-only", action="store_true")
     a = ap.parse_args()
     config.DISTANCES = a.distances
     nights = pd.read_parquet(config.OUT / "night_inventory.parquet", columns=["date"])
     logged = set(pd.to_datetime(nights.date).dt.date) & set(load_flows().date)
-    days = [d for d in sorted(config.TUNING_DAYS + config.TEST_DAYS) if d in logged]
-    runs, fails = run(days, a.k, a.tries, a.forecast)
+    days = [d for d in sorted(config.TUNING_DAYS + ([] if a.tuning_only else config.TEST_DAYS)) if d in logged]
+    runs, fails = run(days, a.k, a.tries, a.forecast, tuple(a.slp_window))
     config.RESULTS.mkdir(exist_ok=True)
     runs.to_csv(config.RESULTS / f"runs{a.tag}.csv", index=False)
     fails.round(3).to_parquet(config.RESULTS / f"station_failures{a.tag}.parquet", index=False)

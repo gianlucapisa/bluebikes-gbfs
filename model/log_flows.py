@@ -37,15 +37,20 @@ def station_list() -> pd.DataFrame:
     return st[["station_id", "short_name"]].reset_index(drop=True)
 
 
-def _grid(d: date) -> pd.DatetimeIndex:
-    """The 49 local snapshot times 06:00 ... 10:00 of morning d."""
-    start = pd.Timestamp(datetime(d.year, d.month, d.day, config.MORNING[0])).tz_localize(config.TZ)
-    return pd.date_range(start, periods=STEPS + 1, freq=f"{config.STEP_MIN}min")
+def n_steps(window=config.MORNING) -> int:
+    return (window[1] - window[0]) * 60 // config.STEP_MIN
 
 
-def read_morning(d: date, stations: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+def _grid(d: date, window=config.MORNING) -> pd.DatetimeIndex:
+    """The local snapshot times of the window (06:00 ... 10:00 by default: 49) on day d."""
+    start = pd.Timestamp(datetime(d.year, d.month, d.day, window[0])).tz_localize(config.TZ)
+    return pd.date_range(start, periods=n_steps(window) + 1, freq=f"{config.STEP_MIN}min")
+
+
+def read_morning(d: date, stations: pd.DataFrame, window=config.MORNING) -> tuple[pd.DataFrame, pd.DataFrame, int]:
     """Bikes and free docks per station (rows) x snapshot (49 columns), plus # missing snapshots."""
-    grid = _grid(d)
+    grid = _grid(d, window)
+    STEPS = n_steps(window)
     bikes, docks, missing = {}, {}, 0
     for k, t in enumerate(grid):
         u = t.tz_convert("UTC")
@@ -62,33 +67,35 @@ def read_morning(d: date, stations: pd.DataFrame) -> tuple[pd.DataFrame, pd.Data
     return b, o, missing
 
 
-def typical_rates(before: date) -> pd.DataFrame:
-    """Mean pickups/returns per station x hour (06-09) over the last BASELINE_WEEKS of model days."""
+def typical_rates(before: date, window=config.MORNING) -> pd.DataFrame:
+    """Mean pickups/returns per station x hour (in the window) over the last BASELINE_WEEKS of model days."""
     h = pd.read_parquet(config.OUT / "hourly_flows.parquet")
     h["date"] = pd.to_datetime(h["date"]).dt.date
     last = min(before - timedelta(days=1), h.date.max())
     first = last - timedelta(weeks=config.BASELINE_WEEKS) + timedelta(days=1)
     days = [first + timedelta(i) for i in range((last - first).days + 1)]
     days = [d for d in days if is_model_day(d)]
-    m = h[h.date.isin(days) & h.hour.between(config.MORNING[0], config.MORNING[1] - 1)]
+    m = h[h.date.isin(days) & h.hour.between(window[0], window[1] - 1)]
     r = m.groupby(["station_id", "hour"])[["pickups", "returns"]].sum() / len(days)
     if config.CENSORING:                                  # riders who found the station empty/full (4.4)
         from model.censoring import factors
-        f = factors().set_index(["station_id", "hour"])
+        f = factors(window).set_index(["station_id", "hour"])
         r["pickups"] *= f.pick_factor.reindex(r.index).fillna(1.0)
         r["returns"] *= f.ret_factor.reindex(r.index).fillna(1.0)
     return r.rename(columns={"pickups": "pick_rate", "returns": "ret_rate"}).reset_index()
 
 
-def morning_flows(d: date, stations: pd.DataFrame, rates: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    b, o, missing = read_morning(d, stations)
+def morning_flows(d: date, stations: pd.DataFrame, rates: pd.DataFrame,
+                  window=config.MORNING) -> tuple[pd.DataFrame, dict]:
+    STEPS = n_steps(window)
+    b, o, missing = read_morning(d, stations, window)
     if missing == STEPS + 1:
-        raise FileNotFoundError(f"no snapshots for {d} 06-10")
+        raise FileNotFoundError(f"no snapshots for {d} {window}")
     no_data = b.isna().all(axis=1)                       # station never reported this morning
     b, o = b[~no_data], o[~no_data]
     raw = b.diff(axis=1).iloc[:, 1:].to_numpy()           # 48 steps
     van = abs(raw) >= config.VAN_MOVE_THRESHOLD
-    times = _grid(d)[:-1]
+    times = _grid(d, window)[:-1]
     out = pd.DataFrame({
         "date": d,
         "station_id": b.index.repeat(STEPS),
@@ -116,13 +123,13 @@ def morning_flows(d: date, stations: pd.DataFrame, rates: pd.DataFrame) -> tuple
     return out, summary
 
 
-def build(days: list[date]) -> tuple[pd.DataFrame, pd.DataFrame]:
+def build(days: list[date], window=config.MORNING) -> tuple[pd.DataFrame, pd.DataFrame]:
     stations = station_list()
-    rates = typical_rates(min(days))
+    rates = typical_rates(min(days), window)
     parts, rows = [], []
     for d in days:
         try:
-            f, s = morning_flows(d, stations, rates)
+            f, s = morning_flows(d, stations, rates, window)
         except FileNotFoundError as e:
             print(f"skip: {e}")
             continue
@@ -131,13 +138,18 @@ def build(days: list[date]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return pd.concat(parts, ignore_index=True), pd.DataFrame(rows)
 
 
-def load() -> pd.DataFrame:
-    return pd.read_parquet(config.OUT / "log_flows.parquet")
+def load(day: bool = False) -> pd.DataFrame:
+    """06-10 flows, or the full-day 06-24 flows (day=True, for the two-stage model)."""
+    return pd.read_parquet(config.OUT / ("log_flows_day.parquet" if day else "log_flows.parquet"))
 
 
 if __name__ == "__main__":
-    flows, summary = build(sorted(config.TUNING_DAYS + config.TEST_DAYS))
-    flows.to_parquet(config.OUT / "log_flows.parquet", index=False)
-    summary.to_csv(config.OUT / "log_flows_summary.csv", index=False)
+    import sys
+    day = "--day" in sys.argv                       # full day 06-24 for the two-stage model
+    window = config.DAY if day else config.MORNING
+    tag = "_day" if day else ""
+    flows, summary = build(sorted(config.TUNING_DAYS + config.TEST_DAYS), window)
+    flows.to_parquet(config.OUT / f"log_flows{tag}.parquet", index=False)
+    summary.to_csv(config.OUT / f"log_flows{tag}_summary.csv", index=False)
     print(summary.to_string(index=False))
-    print(f"\n{len(flows):,} rows -> out/log_flows.parquet")
+    print(f"\n{len(flows):,} rows -> out/log_flows{tag}.parquet")

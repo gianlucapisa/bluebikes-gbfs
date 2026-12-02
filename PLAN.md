@@ -150,6 +150,7 @@ Each decision has the reason behind it. If you want to change one, change it her
 | D23 | **Add back hidden demand in the replay (in the first version)**: in 5-minute steps when the real station was empty (or full), add the pickups (or returns) that riders typically attempt at that station and hour. Confirmed 11-27. The proper method (censored likelihood, Section 5.4) is an upgrade once November's trips arrive | Without it, Bluebikes' policy scores ~0 failures by construction and benchmark (i) is meaningless |
 | D24 | **Tools:** Python, pandas, `scipy.optimize.linprog` (HiGHS solver) for the LP. Add `scipy` to `requirements.txt` | Free, no licence, works with what we already use |
 | D25 | **Once the project is complete (Phases 1–3), the focus moves to optimization methods (11-29).** The same problem is solved several ways and compared (Phase 3b): min-cost network flow; scenario (stochastic) LP vs projected SGD; fixed-charge MIP with our own Gomory cuts; **two-stage adaptive model** (night shift = stage 1, midday shift = stage 2 recourse after seeing the morning) solved by extensive form vs Benders. Reported against the hindsight bound (11-28: 192/613 FP/FR vs ours 830/1,167). The OLS forecast becomes an input, not the headline | It's an optimization project. The hindsight check shows the gap is in how uncertainty is modelled, not in the routing |
+| D26 | **Two-stage model (12-01):** night sets 06:00 bikes; midday shift reacts to the real morning *(12-02: same 4 vans, 6 h (12–18) and budget as the night, M2 = 240; each stop lands in the replay when the van gets there)*. Objective = night moves + worst-case morning over a **budget (CLT) set** `|z_i| ≤ 3`, `Σ|z_i| ≤ τ√n` (μ = forecast, σ = October errors) + expected full day over 40 past weekdays (hourly LP). Morning failures are also charged inside each scenario, so the worst case is a risk premium. Solved by extensive form (main) and Benders with in-out stabilization (comparison). τ from {1, 2, 3} on tuning days | User's design: not every station can be at its worst at once. A signed sum Σz would let + and − cancel, so the budget is on |z|. Charging the morning inside Q stops the LP from 'choosing' failures to game the 12:00 inventory |
 
 ---
 
@@ -615,11 +616,16 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
 - [ ] (if time) local search on routes; second depot location
 
 ### Phase 3b: optimization methods (D25, starts once Phases 1–3 are done; in priority order, drop from the bottom if late)
-- [ ] Hindsight bound in `evaluate.py` as a comparison line (best 06:00 inventory knowing the morning, same bikes moved)
-- [ ] `model/scenarios.py`: past weekday mornings from trips as 5-minute scenarios (~200), same format as the replay
-- [ ] Scenario (stochastic) LP: minimize average failures over scenarios (convex piecewise-linear) → deterministic vs robust vs stochastic vs hindsight table (VSS, EVPI)
-- [ ] Two-stage adaptive model: night shift = stage 1, midday (12–15) = stage 2 recourse protecting 15–24; extensive form vs Benders (L-shaped, our own loop); value of adapting vs a midday plan fixed at night
-  - *Note:* needs log flows and hidden demand for 10–24 and a second routing shift (D3).
+- [x] Hindsight bound in `evaluate.py` as a comparison line (best 06:00 inventory knowing the morning, same bikes moved) (done 11-29, Gianluca + Claude)
+  - *Note:* `evaluate.hindsight`, a line in every main table.
+- [x] `model/scenarios.py`: past weekday mornings from trips as 5-minute scenarios (~200), same format as the replay (done 12-01, Gianluca + Claude)
+  - *Note:* 245 mornings, censoring-corrected; replay cost curves are convex (checked).
+- [x] Scenario (stochastic) LP: minimize average failures over scenarios (convex piecewise-linear) → deterministic vs robust vs stochastic vs hindsight table (VSS, EVPI) (done 12-01, Gianluca + Claude)
+  - *Note:* `model/stochastic.py`; scenarios centred on the forecast, all 245 (chosen on tuning). Test −34.6% vs robust −31.6%; VSS 8%, EVPI 35% (`results/vss_evpi_all.csv`).
+- [x] Two-stage adaptive model: night shift = stage 1, midday (12–15) = stage 2 recourse protecting 15–24; extensive form vs Benders (L-shaped, our own loop); value of adapting vs a midday plan fixed at night (done 12-01, Gianluca + Claude)
+  - *Note:* D26; `model/twostage.py`, `model/day_experiments.py`. Full-day objective vs 1 step: 2 steps mean −2.9%, 2 steps adaptive −0.6% (`results/day_three_cases.csv`). EF 35 s; Benders in-out gap 2.7% after 200 it.
+  - *Note:* "fixed at night" plan is infeasible when noon totals vary; we compare 1 step vs 2 steps instead.
+- [ ] **Open (next):** evening scenarios from the last 8 weeks only (all 247 days include summer and over-hedge); choose on tuning days, re-run the three cases
 - [ ] Min-cost network flow version of the target LP: our successive shortest paths vs `networkx` network simplex vs HiGHS; integral without rounding
 - [ ] Projected (sub)gradient descent on the scenario loss (and a softplus-smoothed version) vs the exact LP: convergence plot
 - [ ] Fixed-charge MIP (visit binaries, 5 min per stop, fleet time budget): our Gomory cut loop on a small instance, gap closed per round vs branch-and-bound vs HiGHS
@@ -688,65 +694,53 @@ replay) exists so that we can solve the problem in several ways and compare them
 project first (Phases 1–3 of the checklist), then move to the optimization methods (D25, Phase 3b).** The headline
 of the report becomes the comparison between those methods.
 
-### 14.2 State of the code (11-29)
-- Everything up to 11-29 is committed (`model/forecast.py`, `model/lp.py`, `model/routing.py`, PLAN.md). Commit only
-  when Gianluca says so. Before any push, `git pull --rebase` (GitHub Actions pushes a log snapshot every ~30 min).
-- Run everything from the repo root with `.venv/bin/python -m model.<name>`. `out/` is not in git: rebuild it with
-  `python build_all.py`, then `python -m model.log_flows`.
-- `python -m model.lp`: LP targets per morning (`--k`, `--M`). `python -m model.routing`: LP (no budget) + routing
-  (1,000 plans) + replay on every logged morning, about 80 s in total.
-- Data-wise, mornings up to Nov 25 are logged. Nov 30 and Dec 1–3 come in automatically; re-run `model.log_flows` to add them.
+### 14.2 State of the code (12-02)
+- **Committed up to Phase 3** (`89eb7ae`). **Not committed yet:** scenarios, stochastic LP, two-stage, full-day experiments,
+  and the PLAN updates (see `git status`). Commit only when Gianluca says so; always `git pull --rebase` before pushing.
+- Run from the repo root with `.venv/bin/python -m model.<name>`. `out/` is not in git. To rebuild it: `python build_all.py`,
+  `python merge.py`, then `python -m model.censoring`, `model.log_flows`, `model.log_flows --day`, `model.scenarios`,
+  `model.scenarios --day`. `model.weather` and `model.osrm` save into `data/`, which is committed.
+- **Main scripts:** `run_experiments` (06–10 table, ~6 min), `sweeps`, `stochastic` (VSS/EVPI), `twostage`
+  (extensive form vs Benders on one night), `day_experiments` (full day 06–24, 1 vs 2 steps, ~30 min).
+- **Base case in `config.py`:** hybrid OLS forecast, censoring on, OSRM distances, k = 1, no night bike budget,
+  greedy top 50, SLP on all 245 forecast-centred scenarios, midday shift 6 h. `twostage.py`: τ = 2, cap 3σ, M2 = 240, 40 scenarios.
+- **Data:** mornings logged up to Dec 1. Run with Nov 12–25 (3 tuning + 7 test days). `out/` hasn't been rebuilt since
+  Nov 29, so Nov 30 – Dec 3 are not in yet (Phase 4).
 
-### 14.3 Results so far (7 test mornings, Nov 17–25; FP = no bike, FR = no free dock)
+### 14.3 Results so far (7 test days; objective = 3·failed pickups + failed returns + $1 per bike moved)
+**Morning 06–10, night shift only** (`results/main_table.csv`, failure cost without moves):
 
-| 06:00 starting point | FP | FR | Notes |
-|---|---|---|---|
-| Bluebikes, as logged (benchmark i) | 1,331 | 1,706 | `evaluate.py` |
-| Our LP (k = 1, no budget) + routed vans | 830 | 1,167 | vans move 178–326 bikes a night, 62–86% of the plan |
-| Same LP, with budget M = 217 | 883 | 1,233 | worse: see 14.4 |
-| LP targets if vans delivered everything | 740 | 1,056 | not an optimum, just the LP's own plan |
-| **Hindsight bound** (knows the morning, same bikes moved) | **192** | **613** | moves about 230 bikes a night, like ours |
+| Policy | FP | FR | Failure cost | vs Bluebikes |
+|---|---|---|---|---|
+| Bluebikes | 1,699 | 2,388 | 7,485 | — |
+| Greedy top 50 | 1,448 | 1,983 | 6,327 | −15% |
+| Robust LP k = 1 | 1,129 | 1,735 | 5,122 | −32% |
+| **Stochastic LP** | 1,070 | 1,687 | 4,897 | **−35%** |
+| Hindsight bound | 326 | 1,133 | 2,110 | −72% |
 
-**Takeaways:**
-- The routing keeps most of the LP's gain.
-- We close **less than half** of the gap between Bluebikes and the hindsight bound.
-- The vans move the right *number* of bikes but not to the right stations. So the gain left is in **how
-  uncertainty enters the model**, not in the routing.
+Also: VSS 8%, EVPI 35% (in-sample). Fleet sweep: ours −20/−32/−39/−41% with 2/4/6/8 vans, greedy flat at −15%.
+Forecast and the e/f and λ sweeps barely change results.
 
-**How the hindsight bound was computed:** a one-off script, not saved. Checklist item 1 of Phase 3b saves it.
-1. For every station and morning, replay the cleaned flows plus hidden demand from every start x = 0..C. That gives FP(x), FR(x).
-2. Cost(x) = 3·FP + FR, which is convex.
-3. Start from the observed counts, clipped to [0, C].
-4. Repeatedly move 1 bike from the station that loses least to the station that gains most, while the gain is
-   positive and moves ≤ the bikes our vans moved that night.
+**Full day 06–24, 1 step vs 2 steps** (`results/day_three_cases.csv`, same vans and hours both shifts):
 
-### 14.4 Open issues to look at first
-- **M (van budget): decided 11-29, option (b).** Grid on tuning days → no budget is best; a bike budget
-  only makes the LP ask for less. A time budget comes with the fixed-charge MIP (Phase 3b).
-- **λ = f = 1:** removing a bike from a full station costs as much as it saves, so the LP is indifferent there.
-  On Nov 17, λ ∈ {0.5, 1, 2} gave the same plan. Worth one sentence in the report, or re-check with the sweep.
-- **Routing:**
-  - The first versions brought vans back after 06:00. Fixed:
-    - Every action must leave the van able to unload in one stop at a short station with room for its whole load, and still be home in time.
-    - Late plans are thrown out.
-  - About 1–2 "forced drops" per plan (bikes left above a station's target, to empty the van) remain; they're counted in the stats.
-- Notation: in code the forecast is `fc` / `f`, the return cost `cost_f`. The slides use fᵢ for both: rename the forecast (e.g. d̂ᵢ) in the report.
+| Case | FP | FR | Moved (night + noon) | Objective | vs 1 step |
+|---|---|---|---|---|---|
+| Bluebikes | 10,489 | 14,009 | 0 | 45,476 | +5.2% |
+| 1 step: robust k = 1, night only | 9,534 | 12,999 | 1,644 + 0 | 43,245 | — |
+| 2 steps, deterministic mean | 8,980 | 12,185 | 1,607 + 1,280 | 42,011 | −2.9% |
+| 2 steps, adaptive (scenarios) | 9,105 | 12,249 | 1,997 + 1,409 | 42,970 | −0.6% |
 
-### 14.5 Next steps: resume from the checklist
-**A new session resumes from Section 11: take the first unchecked item, in order (Phase 1 → 2 → 3 → 3b → 4 → 5).** Right now that is Phase 3b (hindsight write-up, then `model/scenarios.py`). Below is a summary of what's ahead.
+**Reading:** re-deciding at noon pays. The scenario version loses to the mean, most likely because its evening scenarios
+span all seasons and it over-hedges by moving more bikes. That is the open item. The evening is ~70% of the day's failures.
 
-1. **Finish Phase 1:**
-   - `model/run_experiments.py` → `results/main_table.csv` (Bluebikes vs greedy vs ours, plus the hindsight line).
-2. Phase 2 (OLS forecast, choose k) and Phase 3 (censoring, OSRM, sweeps).
-3. **Phase 3b, optimization methods (D25), once the project is complete.** Each one is a comparison on the same instances. Report optimality gap, time and failures:
+### 14.4 Open issues
+- **Evening scenarios** (first unchecked item in Phase 3b): use the last 8 weeks, or centre them. Choose on tuning days.
+- **Two-stage night routing** scores plans by distance to the targets and ignores the moving cost. Possibly why it moves more at night.
+- **Benders** is slow at 578 first-stage variables. Log for a convergence chart: `results/benders_*_2026-11-17_5s.csv` (5 scenarios).
+- **No matplotlib in the venv:** all charts still to do (Phase 5).
+- Notation: in code the forecast is `fc` / `f`, the return cost `cost_f`; rename the forecast (e.g. d̂ᵢ) in the report.
 
-| Method | Where it fits in our problem | What we show |
-|---|---|---|
-| **Scenario (stochastic) LP** | ~200 past weekday mornings from trips as 5-minute scenarios; minimize average failures. Convex piecewise-linear, so still an LP, and it sees the *order* of events (the robust LP only sees the net 06–10 total) | Deterministic (k = 0) vs robust (k) vs stochastic vs hindsight; VSS and EVPI |
-| **Two-stage adaptive model** | Stage 1 = night shift sets 06:00 counts; observe the morning; stage 2 = midday shift (12–15) reacts to protect 15–24 (D3 upgrade A). Extensive form vs **Benders / L-shaped** (our own cut loop: master in stage-1 counts, one subproblem per scenario, optimality cuts from the duals). Option: affine decision rules for an adaptive *robust* version | Value of adapting vs a midday plan fixed at night; Benders iterations/time vs extensive form. Needs log flows and hidden demand for 10–24, and a second routing shift |
-| **Min-cost network flow** | Surplus stations → deficit stations with convex costs as parallel arcs; the van budget caps the flow | Our successive shortest paths vs `networkx` network simplex vs HiGHS: same optimum, whole numbers without rounding (total unimodularity) |
-| **Projected (sub)gradient descent** | Average scenario loss; subgradient per morning = +1 per failed return caused, −1 per failed pickup avoided; project onto Σy = Σb, 0 ≤ y ≤ C, budget; also a softplus-smoothed version | Convergence plot vs the exact LP optimum. The LP wins at our size; SGD's case is scale and streaming data |
-| **Fixed-charge MIP + Gomory cuts** | Binary "visit station i", 5 min per stop + 0.5 min/bike + driving ≤ fleet time; weak LP relaxation | Our Gomory cut loop on a small instance: gap closed per round vs branch-and-bound vs HiGHS |
-| (if time) Lagrangian, exact routing, local search | Price of the van budget ("is another van worth it?"); exact small routing vs the heuristic; 2-opt / swap on routes | |
-
-4. **Timeline risk:** Phase 3b starts after the Phase 3 target (Dec 3). If the freeze stays on Dec 3, there is little room. Decide with Gianluca whether to move the freeze, and keep the Phase 3b priority order (drop from the bottom).
+### 14.5 Next steps
+**A new session resumes from Section 11: the first unchecked item in Phase 3b** (evening scenarios), then min-cost network
+flow, projected SGD, fixed-charge MIP + Gomory cuts, then Phase 4 (rebuild with Nov 30 – Dec 3, final runs) and Phase 5.
+Gianluca doesn't want schedule debates: make reasonable calls, report plainly, compare everything on the full objective.

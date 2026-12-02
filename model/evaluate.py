@@ -40,17 +40,18 @@ def replay(start: pd.Series, cap: pd.Series, flows: pd.DataFrame, hidden: bool =
     step = f.delta.to_numpy(float)
     if hidden:
         step = step - f.extra_pickups.to_numpy() + f.extra_returns.to_numpy()
-    step = step.reshape(len(ids), STEPS)
+    T = len(f) // len(ids)                          # 48 steps for 06-10, more for longer windows
+    step = step.reshape(len(ids), T)
     x = start.reindex(ids).to_numpy(float)
     c = cap.reindex(ids).to_numpy(float)
     fp = np.zeros(len(ids))
     fr = np.zeros(len(ids))
-    for k in range(STEPS):
+    for k in range(T):
         x = x + step[:, k]
         fp += np.maximum(-x, 0)
         fr += np.maximum(x - c, 0)
         x = np.clip(x, 0, c)
-    return pd.DataFrame({"station_id": ids, "failed_pickups": fp, "failed_returns": fr})
+    return pd.DataFrame({"station_id": ids, "failed_pickups": fp, "failed_returns": fr, "end": x})
 
 
 def cost_curves(nt: pd.DataFrame, flows: pd.DataFrame, hidden: bool = True):
