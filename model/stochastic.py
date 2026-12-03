@@ -69,7 +69,7 @@ def curves(inst: pd.DataFrame, scen: dict, e=config.E_FAILED_PICKUP, cost_f=conf
 
 
 def solve_curve(G: np.ndarray, b: np.ndarray, C: np.ndarray, lam=config.LAMBDA_PER_BIKE,
-                M: float | None = None) -> tuple[np.ndarray, float]:
+                M: float | None = None, info: dict | None = None) -> tuple[np.ndarray, float]:
     """min sum_i G[i, y_i] + lam/2 sum |y - b|, sum y = sum b, 0 <= y <= C (and 1/2 sum |y - b| <= M if given).
     G: (N, X+1), inf above C. Returns integer y and the optimal objective."""
     N = len(b)
@@ -97,6 +97,8 @@ def solve_curve(G: np.ndarray, b: np.ndarray, C: np.ndarray, lam=config.LAMBDA_P
     if res.status != 0:
         raise RuntimeError(f"stochastic LP failed: {res.message}")
     y_frac = Zy @ res.x[:K]
+    if info is not None:                                                    # integrality check (netflow.py)
+        info["fractional"] = int((np.abs(y_frac - np.round(y_frac)) > 1e-6).sum())
     from model.lp import _round_keep_total
     y = _round_keep_total(y_frac, b.astype(float), C.astype(float)).astype(int)
     obj = G[np.arange(N), y].sum() + lam / 2 * np.abs(y - b).sum()

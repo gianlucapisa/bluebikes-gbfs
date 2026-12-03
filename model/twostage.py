@@ -6,7 +6,7 @@ midday shift moves bikes (at most M2) -> the evening 12-24 happens.
     min_y   lambda/2 sum_i |y_i - b_i|                                  night moves
           + alpha * max_{z in U(tau)} sum_i M_i(y_i, z_i)               morning worst case, budget set
           + (1/S) sum_xi Q(y, xi)                                       expected day, after adapting at noon
-    s.t.    sum_i y_i = sum_i b_i,  0 <= y_i <= C_i
+    s.t.    sum_i y_i = sum_i b_i,  0 <= y_i <= C_i,  1/2 sum_i |y_i - b_i| <= M1
 
 Morning uncertainty (budget / CLT set, Bertsimas-Sim): d_i = mu_i + sigma_i z_i (06-12 net outflow),
     U(tau) = { z : |z_i| <= KBAR,  sum_i |z_i| <= Gamma },  Gamma = tau sqrt(n)
@@ -48,17 +48,30 @@ H_MID = config.MIDDAY - config.DAY[0]          # 6: the move happens at the star
 H_FC = config.MORNING[1] - config.MORNING[0]   # 4: hours covered by the forecast (06-10)
 KBAR = 3.0                                     # cap per station, in sigmas
 TAU = 2.0                                      # Gamma = tau sqrt(n); chosen on the tuning days from {1, 2, 3}
+M1 = 240                                       # night budget (12-02): the plan only asks what 4 vans can move in 6 h
 M2 = 240                                       # midday budget = what 4 vans move in a 6 h shift (night average 235, 12-02)
 ALPHA = 1.0
 N_SCEN = 40                                    # scenarios in the two-stage LP (random sample of all past weekdays)
 SEED = config.SEED
+DAY_WEEKS = 8                                  # full-day scenarios: last 8 weeks of trips (chosen on tuning 12-02; None = all weekdays)
+
+
+def load_day(weeks: int | None = None) -> dict:
+    """Full-day 5-minute scenarios, optionally only the last `weeks` weeks of trips."""
+    from datetime import timedelta
+    weeks = DAY_WEEKS if weeks is None else weeks
+    z = sc.load(day=True)
+    if not weeks:
+        return z
+    end = max(z["dates"])
+    return sc.load(start=end - timedelta(weeks=weeks) + timedelta(days=1), end=end, day=True)
 
 
 # ------------------------------------------------------------------ data
 def day_scenarios(inst: pd.DataFrame, n: int = N_SCEN, seed: int = SEED) -> dict:
     """Hourly P, R (S, N, 18) for a random sample of past weekdays, rows = inst.index; the 06-10 part is
     shifted (evenly per hour) so its mean net outflow equals the forecast f, as in the stochastic LP."""
-    z = sc.load(day=True)
+    z = load_day()
     pick = np.sort(np.random.default_rng(seed).choice(len(z["dates"]), size=min(n, len(z["dates"])), replace=False))
     pos = z["ids"].get_indexer(inst.index)
     per_h = 60 // config.STEP_MIN
@@ -156,7 +169,7 @@ class Block:
 
 # ------------------------------------------------------------------ first stage (master) pieces
 def master_lp(inst, mu, sigma, tau=TAU, S=0, e=config.E_FAILED_PICKUP, cost_f=config.F_FAILED_RETURN,
-              lam=config.LAMBDA_PER_BIKE, alpha=ALPHA, kbar=KBAR):
+              lam=config.LAMBDA_PER_BIKE, alpha=ALPHA, kbar=KBAR, M1=M1):
     """Variables [y, wn, u0, ud, q (N each), p, theta (S)]. Returns c, A_ub, b_ub, A_eq, b_eq, bounds, n_master."""
     N = len(inst)
     b, C = inst.b.to_numpy(float), inst.C.to_numpy(float)
@@ -174,6 +187,10 @@ def master_lp(inst, mu, sigma, tau=TAU, S=0, e=config.E_FAILED_PICKUP, cost_f=co
          row(-e * I, Z, Z, -I, Z), row(cost_f * I, Z, Z, -I, Z),                 # ud >= M(y, +-kbar)
          sparse.hstack([Z, Z, -I, I, -I, sparse.csr_matrix(-np.ones((N, 1))), zc(S)])]   # ud - u0 - q - p <= 0
     rhs = [b, -b, -e * mu, cost_f * (C + mu), -e * (mu + kbar * sigma), cost_f * (C + mu - kbar * sigma), np.zeros(N)]
+    if M1 is not None:                                                           # 1/2 sum wn <= M1
+        A.append(sparse.hstack([sparse.csr_matrix((1, N)), sparse.csr_matrix(np.full((1, N), 0.5)),
+                                sparse.csr_matrix((1, 3 * N + 1 + S))]))
+        rhs.append(np.array([float(M1)]))
     A_ub, b_ub = sparse.vstack(A).tocsr(), np.concatenate(rhs)
     A_eq = sparse.hstack([sparse.csr_matrix(np.ones((1, N))), sparse.csr_matrix((1, n - N))]).tocsr()
     c = np.zeros(n)

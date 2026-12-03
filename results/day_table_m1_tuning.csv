@@ -1,0 +1,3 @@
+role,policy,days,FP_morning,FR_morning,FP_evening,FR_evening,night_moved,midday_moved,cost_morning,cost_evening,failure_cost,vs_bluebikes,total_cost
+tuning,twostage_ev_t2+mid,3,1058.862,1362.623,2922.127,3045.325,653,577,4539.21,11811.706,16350.916,,17580.916
+tuning,twostage_t2+mid,3,1060.579,1364.907,2931.763,3054.953,638,619,4546.645,11850.242,16396.886,,17653.886

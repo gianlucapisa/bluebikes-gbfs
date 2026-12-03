@@ -625,8 +625,16 @@ Tick with `- [x]` and add `(done MM-DD, Name)`. Dates are targets.
 - [x] Two-stage adaptive model: night shift = stage 1, midday (12–15) = stage 2 recourse protecting 15–24; extensive form vs Benders (L-shaped, our own loop); value of adapting vs a midday plan fixed at night (done 12-01, Gianluca + Claude)
   - *Note:* D26; `model/twostage.py`, `model/day_experiments.py`. Full-day objective vs 1 step: 2 steps mean −2.9%, 2 steps adaptive −0.6% (`results/day_three_cases.csv`). EF 35 s; Benders in-out gap 2.7% after 200 it.
   - *Note:* "fixed at night" plan is infeasible when noon totals vary; we compare 1 step vs 2 steps instead.
-- [ ] **Open (next):** evening scenarios from the last 8 weeks only (all 247 days include summer and over-hedge); choose on tuning days, re-run the three cases
-- [ ] Min-cost network flow version of the target LP: our successive shortest paths vs `networkx` network simplex vs HiGHS; integral without rounding
+- [x] Fix the adaptive comparison: night budget M1 = 240 in the two-stage LP + full-day scenarios from the last 8 weeks (chosen on tuning) (done 12-02, Gianluca + Claude)
+  - *Note:* the plan asked 480–840 bikes vs ~280 delivered, so the morning got worse. Now stochastic −1.0% vs deterministic on test, wins 9/10 days.
+- [x] Min-cost network flow version of the target LP: our successive shortest paths vs `networkx` network simplex vs HiGHS; integral without rounding (done 12-02, Gianluca + Claude)
+  - *Note:* `model/netflow.py` → `results/netflow.csv`. Same optimum on all 10 nights, with and without M = 240; LP never fractional. HiGHS 0.05 s, network simplex 1–2 s, our SSP 4.7 s (5,168 augmentations).
+- [x] Multi-step ADP (`model/adp.py`): separable value functions per station by backward DP over the 8-week scenarios, Lagrangian price μ per bike moved (μ = 6, flat on tuning), each epoch solved as the min-cost flow; 1/2/3/4 steps, same van hours (night 6 h + day 6 h split) (done 12-02, Gianluca + Claude)
+  - *Note:* test objective 42,673 / 41,784 / 40,094 / 39,327; 4 steps beats the 2-step extensive form on 10/10 days (−5.6%). `results/adp_table_final.csv`.
+- [x] Robust SOCP (`model/socp.py`): ellipsoid ‖z‖₂ ≤ τ√n ∩ box |z| ≤ 3, worst case by dual norms, cvxpy/Clarabel (0.04 s); strong duality checked (done 12-03, Gianluca + Claude)
+  - *Note:* τ = 0.5 on tuning (full day). Test full day 43,232 ≈ box 43,245, −1.2% vs deterministic; SLP still best (43,079). 06–10: τ = 0.25 beats box 7/7 days. τ ≥ 1 over-hedges. `results/socp_table.csv`.
+- [x] Robustness check (`model/robustness.py`): tails on real mornings + stress test (forecast error σ = 0–2, 100 draws/day) (done 12-03, Gianluca + Claude)
+  - *Note:* failures only: box / SOCP τ 0.5 −8% mean, −9% worst day, lower CVaR95 at every σ vs deterministic; same slope as σ grows (no slower degradation). SLP lowest everywhere. `results/robust_*.csv`.
 - [ ] Projected (sub)gradient descent on the scenario loss (and a softplus-smoothed version) vs the exact LP: convergence plot
 - [ ] Fixed-charge MIP (visit binaries, 5 min per stop, fleet time budget): our Gomory cut loop on a small instance, gap closed per round vs branch-and-bound vs HiGHS
 - [ ] (if time) Lagrangian price of the van budget; exact routing on a small instance vs the heuristic; local search on routes
@@ -703,7 +711,7 @@ of the report becomes the comparison between those methods.
 - **Main scripts:** `run_experiments` (06–10 table, ~6 min), `sweeps`, `stochastic` (VSS/EVPI), `twostage`
   (extensive form vs Benders on one night), `day_experiments` (full day 06–24, 1 vs 2 steps, ~30 min).
 - **Base case in `config.py`:** hybrid OLS forecast, censoring on, OSRM distances, k = 1, no night bike budget,
-  greedy top 50, SLP on all 245 forecast-centred scenarios, midday shift 6 h. `twostage.py`: τ = 2, cap 3σ, M2 = 240, 40 scenarios.
+  greedy top 50, SLP on all 245 forecast-centred scenarios, midday shift 6 h. `twostage.py`: τ = 2, cap 3σ, M1 = M2 = 240, 40 scenarios from the last 8 weeks.
 - **Data:** mornings logged up to Dec 1. Run with Nov 12–25 (3 tuning + 7 test days). `out/` hasn't been rebuilt since
   Nov 29, so Nov 30 – Dec 3 are not in yet (Phase 4).
 
@@ -726,21 +734,27 @@ Forecast and the e/f and λ sweeps barely change results.
 | Case | FP | FR | Moved (night + noon) | Objective | vs 1 step |
 |---|---|---|---|---|---|
 | Bluebikes | 10,489 | 14,009 | 0 | 45,476 | +5.2% |
+| 1 step: deterministic LP k = 0, night only | 9,829 | 13,345 | 932 + 0 | 43,764 | +1.2% |
 | 1 step: robust k = 1, night only | 9,534 | 12,999 | 1,644 + 0 | 43,245 | — |
-| 2 steps, deterministic mean | 8,980 | 12,185 | 1,607 + 1,280 | 42,011 | −2.9% |
-| 2 steps, adaptive (scenarios) | 9,105 | 12,249 | 1,997 + 1,409 | 42,970 | −0.6% |
+| 1 step: stochastic LP, night only | 9,531 | 12,995 | 1,492 + 0 | 43,079 | −0.4% |
+| 2 steps, deterministic (EV) | 8,976 | 12,141 | 1,487 + 1,527 | 42,083 | −2.7% |
+| 2 steps, stochastic (extensive form) | 8,900 | 12,010 | 1,484 + 1,448 | 41,642 | −3.7% |
+| ADP 1 step (night, full-day value) | 9,424 | 12,959 | 1,441 + 0 | 42,673 | −1.3% |
+| ADP 2 steps (night + 12) | 8,931 | 12,078 | 1,452 + 1,460 | 41,784 | −3.4% |
+| ADP 3 steps (night + 11, 15) | 8,458 | 11,763 | 1,467 + 1,490 | 40,094 | −7.3% |
+| **ADP 4 steps (night + 10, 13, 16)** | 8,244 | 11,607 | 1,468 + 1,520 | **39,327** | **−9.1%** |
 
-**Reading:** re-deciding at noon pays. The scenario version loses to the mean, most likely because its evening scenarios
-span all seasons and it over-hedges by moving more bikes. That is the open item. The evening is ~70% of the day's failures.
+*(12-02 fix: night budget M1 = 240 and last-8-week scenarios in both 2-step versions; old run in `results/day_runs_three_cases.csv`.)*
+Deterministic vs robust LP: 06–10 only, k = 0 is cheaper on the full objective (6,474 vs 6,766, half the moves); over 06–24 the robust LP wins (8/10 days, fewer failures on 10/10), the extra bikes keep paying after 10:00. All cases: `results/day_table_all_cases.csv`.
+**Reading:** re-deciding at noon pays, and planning with scenarios beats planning for the average day (−1.0%, 9 of 10 days).
+The deterministic version is still adaptive (it re-plans at noon) but its look-ahead assumes one future. The evening is ~70% of the day's failures.
 
 ### 14.4 Open issues
-- **Evening scenarios** (first unchecked item in Phase 3b): use the last 8 weeks, or centre them. Choose on tuning days.
 - **Two-stage night routing** scores plans by distance to the targets and ignores the moving cost. Possibly why it moves more at night.
 - **Benders** is slow at 578 first-stage variables. Log for a convergence chart: `results/benders_*_2026-11-17_5s.csv` (5 scenarios).
 - **No matplotlib in the venv:** all charts still to do (Phase 5).
 - Notation: in code the forecast is `fc` / `f`, the return cost `cost_f`; rename the forecast (e.g. d̂ᵢ) in the report.
 
 ### 14.5 Next steps
-**A new session resumes from Section 11: the first unchecked item in Phase 3b** (evening scenarios), then min-cost network
-flow, projected SGD, fixed-charge MIP + Gomory cuts, then Phase 4 (rebuild with Nov 30 – Dec 3, final runs) and Phase 5.
+**A new session resumes from Section 11: the first unchecked item in Phase 3b** (projected SGD, fixed-charge MIP + Gomory cuts, then Phase 4 (rebuild with Nov 30 – Dec 3, final runs) and Phase 5.
 Gianluca doesn't want schedule debates: make reasonable calls, report plainly, compare everything on the full objective.

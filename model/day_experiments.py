@@ -13,7 +13,7 @@ van moves removed, hidden demand added; evaluate.replay):
 Policies:
     bluebikes            no van moves all day (the logged 06:00 inventory)
     slp / slp+mid        stochastic LP for the morning only (model/stochastic.py), without / with midday
-    lp_k1+mid            robust LP (k = 1) + midday
+    lp_k0 / lp_k1(+mid)  deterministic LP (k = 0, forecast only) / robust LP (k = 1), optionally + midday
     twostage / +mid      two-stage night plan (model/twostage.py, extensive form), without / with midday
 The comparisons: value of the midday shift (X vs X+mid), value of planning the night with the midday
 recourse in mind (twostage+mid vs slp+mid).
@@ -40,7 +40,7 @@ STEP_MID = (config.MIDDAY - config.DAY[0]) * 60 // config.STEP_MIN      # 72
 def evening_curves(inst: pd.DataFrame, mean_path: bool = False) -> np.ndarray:
     """Expected 12-24 failure cost per station for every 12:00 start (all past weekdays), shape (N, X+1).
     mean_path=True: the cost of the single average evening (deterministic version)."""
-    z = sc.load(day=True)
+    z = twostage.load_day()
     pos = z["ids"].get_indexer(inst.index)
     step = (z["R"] - z["P"])[:, :, STEP_MID:]
     step = np.where(pos[None, :, None] >= 0, step[:, np.maximum(pos, 0), :], 0.0).astype(np.float32)
@@ -101,8 +101,8 @@ def run_day(d: date, flows: pd.DataFrame, policies: list[str], taus: list[float]
     if any(p.startswith("slp") for p in policies):
         sol = stochastic.solve(inst, stochastic.scenario_set(config.SLP_WINDOW))
         nights["slp"] = routing.route(sol, net, tries=tries, score_fn=stochastic.score_fn(sol))
-    if any(p.startswith("lp_k1") for p in policies):
-        nights["lp_k1"] = routing.route(lp.solve(inst, k=1, M=None), net, tries=tries)
+    for k in sorted({p.replace("+mid", "")[4:] for p in policies if p.startswith("lp_k")}):   # lp_k0 = deterministic LP
+        nights[f"lp_k{k}"] = routing.route(lp.solve(inst, k=float(k), M=None), net, tries=tries)
     extra = {}
     two = [p for p in policies if p.startswith("twostage")]
     if two:
@@ -155,7 +155,7 @@ def run_day(d: date, flows: pd.DataFrame, policies: list[str], taus: list[float]
 
 def table(t: pd.DataFrame) -> pd.DataFrame:
     e, f = config.E_FAILED_PICKUP, config.F_FAILED_RETURN
-    t = t.fillna({"midday_moved": 0})
+    t = t.assign(midday_moved=t.get("midday_moved", 0)).fillna({"midday_moved": 0})
     g = t.groupby(["role", "policy"], sort=False).agg(
         days=("date", "nunique"), FP_morning=("FP_morning", "sum"), FR_morning=("FR_morning", "sum"),
         FP_evening=("FP_evening", "sum"), FR_evening=("FR_evening", "sum"),
@@ -177,7 +177,10 @@ if __name__ == "__main__":
     ap.add_argument("--policies", nargs="+",
                     default=["bluebikes", "slp", "slp+mid", "lp_k1+mid", "twostage", "twostage+mid"])
     ap.add_argument("--tag", default="")
+    ap.add_argument("--weeks", type=int, default=None, help="full-day scenarios from the last N weeks only")
     a = ap.parse_args()
+    if a.weeks:
+        twostage.DAY_WEEKS = a.weeks
     flows = load_flows(day=True)
     nights_tbl = pd.read_parquet(config.OUT / "night_inventory.parquet", columns=["date"])
     logged = set(pd.to_datetime(nights_tbl.date).dt.date) & set(flows.date)
