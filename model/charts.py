@@ -1,9 +1,15 @@
 """Figures for the final report (PLAN.md 12, 14). Run from the repo root:  .venv/bin/python -m model.charts
 
-Reads results/*.csv only. The one thing it recomputes is the van routes for the example night (2026-11-17):
-the stochastic LP night shift, and the ADP 2-step noon shift. Saves PNGs (200 dpi) in report/figures/ and
+Reads results/*.csv only. The one thing it recomputes is the van routes for the example day (2026-11-17):
+the stochastic LP night shift and both shifts of the ADP 2-step model. The maps need internet once, to download
+street-map tiles into out/tiles/. Saves PNGs (200 dpi) in report/figures/ and
 prints every number the README quotes. Comparisons use the 7 test days (role == "test") unless noted.
 """
+import io
+import math
+import subprocess
+import urllib.error
+import urllib.request
 from datetime import date
 
 import matplotlib
@@ -60,7 +66,126 @@ def test(df):
     return df[df.role == "test"].set_index("policy")
 
 
-# ---------------------------------------------------------------- 1. route maps (recomputed)
+# ---------------------------------------------------------------- 1–3. route maps (recomputed) on a street map
+# Basemap: Esri World Light Gray Canvas (base + street/place labels), cached in out/tiles/ (not in git).
+# Coordinates are drawn in web-Mercator metres so stations line up with the tiles. Vans follow streets; the lines
+# are straight segments between consecutive stops, only to show the order.
+TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/{layer}/MapServer/tile/{z}/{y}/{x}"
+LAYERS = [("World_Light_Gray_Base", 0), ("World_Light_Gray_Reference", 0.5)]   # (layer, zorder)
+TILES = config.OUT / "tiles"
+E = 20037508.342789244
+ATTRIB = ("Basemap: Esri World Light Gray Canvas (Esri, HERE, Garmin, © OpenStreetMap contributors). "
+          "Lines join consecutive stops; vans follow streets.")
+VAN_COLORS = ["#257de0", "#f2a600", "#6a4ce2", "#ee7fac"]
+DROP, PICK = "#008a17", "#ec4647"
+
+
+def merc(lon, lat):
+    lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    return E * lon / 180, E / math.pi * np.log(np.tan(math.pi / 4 + np.radians(lat) / 2))
+
+
+def tile(layer, z, x, y):
+    from PIL import Image
+    f = TILES / layer / f"{z}_{x}_{y}"
+    if not f.exists():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        url = TILE_URL.format(layer=layer, z=z, x=x, y=y)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "report-charts/1.0"})
+            f.write_bytes(urllib.request.urlopen(req, timeout=30).read())
+        except urllib.error.URLError:     # e.g. a Python build without CA certificates: use curl instead
+            subprocess.run(["curl", "-sfL", "-A", "report-charts/1.0", "-o", str(f), url], check=True, timeout=60)
+    return np.asarray(Image.open(io.BytesIO(f.read_bytes())).convert("RGBA"))
+
+
+def basemap(ax, ext, across=14):
+    """Draw tiles under ext = (x0, x1, y0, y1) in Mercator metres, about `across` tiles wide."""
+    x0, x1, y0, y1 = ext
+    z = int(np.clip(np.round(np.log2(2 * E * across / (x1 - x0))), 10, 17))
+    n, size = 2 ** z, 2 * E / 2 ** z
+    for layer, zo in LAYERS:
+        for tx in range(int((x0 + E) // size), int((x1 + E) // size) + 1):
+            for ty in range(int((E - y1) // size), int((E - y0) // size) + 1):
+                left, top = -E + tx * size, E - ty * size
+                ax.imshow(tile(layer, z, tx % n, ty), extent=(left, left + size, top - size, top), zorder=zo,
+                          interpolation="lanczos")
+    ax.set_xlim(x0, x1), ax.set_ylim(y0, y1)
+
+
+def stations_xy(net):
+    st = pd.read_parquet(config.OUT / "stations.parquet").set_index("station_id")
+    st = st.loc[st.index.intersection(net.ids)].copy()
+    st["x"], st["y"] = merc(st.lon, st.lat)
+    return st
+
+
+def extent(st, ids, pad=0.12, aspect=None):
+    s = st.loc[st.index.intersection(ids)]
+    x0, x1, y0, y1 = s.x.min(), s.x.max(), s.y.min(), s.y.max()
+    w, h = (x1 - x0) * (1 + 2 * pad), (y1 - y0) * (1 + 2 * pad)
+    if aspect:                       # widen to the requested width / height
+        w, h = max(w, h * aspect), max(h, w / aspect)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    return cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
+
+
+def map_axes(ax):
+    ax.set_aspect("equal")
+    ax.grid(False)
+    for s in ax.spines.values():
+        s.set_edgecolor("#bbbbbb")
+    ax.set_xticks([]), ax.set_yticks([])
+
+
+def draw_routes(ax, res, net, st, vans=None, numbers=False):
+    stops = res["stops"].sort_values(["van", "seq"])
+    if vans is not None:
+        stops = stops[stops.van.isin(vans)]
+    depot = net.ids[net.depot]
+    ax.scatter(st.x, st.y, s=7, c="#7a7a7a", lw=0, zorder=1, alpha=0.8)
+    for v, g in stops.groupby("van"):
+        ids = [depot] + [i for i, a in zip(g.station_id, g.action) if a != "depot"] + [depot]
+        xs, ys = st.x.reindex(ids).to_numpy(), st.y.reindex(ids).to_numpy()
+        c = VAN_COLORS[v % len(VAN_COLORS)]
+        ax.plot(xs, ys, color=c, lw=1.6 if numbers else 1.3, alpha=0.9, zorder=2,
+                label=f"Van {v + 1}: {(g.action != 'depot').sum()} stops, {g.bikes.clip(upper=0).abs().sum()} "
+                      f"bikes picked up")
+        if numbers:                                   # arrows mid-segment to show direction
+            for a, b, c2, d in zip(xs[:-1], ys[:-1], xs[1:], ys[1:]):
+                if math.hypot(c2 - a, d - b) > 150:
+                    ax.annotate("", xy=(a + 0.55 * (c2 - a), b + 0.55 * (d - b)),
+                                xytext=(a + 0.45 * (c2 - a), b + 0.45 * (d - b)),
+                                arrowprops=dict(arrowstyle="-|>", color=c, lw=1.2, mutation_scale=11), zorder=2)
+    vis = stops[stops.action != "depot"].copy()
+    vis["sign"] = np.where(vis.action == "pick", -1, 1)
+    vis["n"] = vis.bikes.abs()
+    agg = vis.groupby(["station_id", "sign"]).agg(n=("n", "sum"), seq=("seq", "first")).reset_index()
+    for sign, c in [(1, DROP), (-1, PICK)]:
+        a = agg[agg.sign == sign]
+        ax.scatter(st.x.reindex(a.station_id), st.y.reindex(a.station_id), s=14 + 10 * a.n, c=c,
+                   edgecolor="white", lw=0.8, zorder=3, alpha=0.92)
+    if numbers:
+        for r in vis.itertuples():
+            ax.annotate(f"{r.seq}", (st.x[r.station_id], st.y[r.station_id]), xytext=(5, 4),
+                        textcoords="offset points", fontsize=7.5, fontweight="bold", zorder=5,
+                        bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8))
+    ax.scatter(st.x[depot], st.y[depot], marker="*", s=420, c=INK, edgecolor="white", lw=1.2, zorder=4)
+    ax.annotate("Depot", (st.x[depot], st.y[depot]), xytext=(-12, 10), textcoords="offset points",
+                fontweight="bold", ha="right", zorder=5,
+                bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.85))
+    return stops
+
+
+def size_legend(handles=(), labels=()):
+    sz = lambda n: np.sqrt(14 + 10 * n)
+    extra = [Line2D([], [], ls="", marker="o", ms=sz(n), mfc=c, mec="white", label=f"{lab} ({n})")
+             for c, lab in [(DROP, "Bikes dropped"), (PICK, "Bikes picked up")] for n in (3, 15)]
+    extra += [Line2D([], [], ls="", marker="*", ms=14, mfc=INK, mec="white", label="Depot"),
+              Line2D([], [], ls="", marker="o", ms=3, mfc="#9a9a9a", mec="none", label="Other stations")]
+    return list(handles) + extra, list(labels) + [e.get_label() for e in extra]
+
+
 def routes_slp():
     from model import lp, routing, stochastic
     from model.forecast import ols
@@ -71,9 +196,9 @@ def routes_slp():
     return res, net
 
 
-def routes_adp_noon(net):
-    """ADP 2 steps (dp2, mu = 6 as in results/adp_table_final.csv): replay the night shift and the morning up to
-    12:00, then route the noon shift. Same steps as model.adp.run_day."""
+def routes_adp(net):
+    """ADP 2 steps (dp2, mu = 6 as in results/adp_table_final.csv): route the night shift, replay the real morning
+    up to 12:00, then route the noon shift. Same steps as model.adp.run_day."""
     from model import adp, evaluate, lp, routing, stochastic, twostage
     from model.day_experiments import replay_timed
     from model.forecast import ols
@@ -96,71 +221,104 @@ def routes_adp_noon(net):
     return res0, res
 
 
-def route_map(res, net, title, note, name):
-    st = pd.read_parquet(config.OUT / "stations.parquet").set_index("station_id")
-    st = st.loc[st.index.intersection(net.ids)]
-    stops = res["stops"].sort_values(["van", "seq"])
+def fig_map_all(res, net, st):
+    s = res["stats"]
+    ext = extent(st, list(res["stops"].station_id), aspect=0.95)
+    fig, ax = plt.subplots(figsize=(9, 9))
+    map_axes(ax)
+    basemap(ax, ext)
+    draw_routes(ax, res, net, st)
+    h, l = size_legend(*ax.get_legend_handles_labels())
+    ax.legend(h, l, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=8.5, labelspacing=1.0)
+    ax.set_title("1. Stochastic LP night shift, Tue 2026-11-17 (4 vans × 20 bikes, 00:00–06:00)")
+    ax.text(0, -0.02, f"{s['bikes_moved']} bikes moved at {s['stations_visited']} stations, {s['van_minutes']:,.0f} "
+            f"van-minutes, {s['share_delivered']:.0%} of the planned moves delivered.\n{ATTRIB}",
+            transform=ax.transAxes, fontsize=8, color=INK2, va="top")
+    save(fig, "01_routes_slp_night.png")
+
+
+def fig_map_one_van(res, net, st, van):
+    stops = res["stops"]
+    g = stops[stops.van == van].sort_values("seq")
     depot = net.ids[net.depot]
-    lat0 = st.lat.mean()
-    fig, ax = plt.subplots(figsize=(8.5, 9))
-    ax.set_aspect(1 / np.cos(np.radians(lat0)))
-    ax.grid(False)
-    for s in ax.spines.values():
-        s.set_visible(False)
-    ax.set_xticks([]), ax.set_yticks([])
-    ax.scatter(st.lon, st.lat, s=5, c="#c8c8c8", lw=0, zorder=1)
-    vans = ["#257de0", "#f2a600", "#6a4ce2", "#ee7fac", "#00b894", "#191919"]
-    for v, g in stops.groupby("van"):
-        ids = [depot] + list(g.station_id) + [depot]
-        ax.plot(st.lon.reindex(ids), st.lat.reindex(ids), color=vans[v % len(vans)], lw=1.3, alpha=0.85, zorder=2,
-                label=f"Van {v + 1}: {(g.action != 'depot').sum()} stops")
-    vis = stops[stops.action != "depot"].copy()
-    vis["sign"] = np.where(vis.action == "pick", -1, 1)
-    agg = vis.assign(n=vis.bikes.abs()).groupby(["station_id", "sign"]).n.sum().reset_index()
-    for sign, c in [(1, "#008a17"), (-1, "#ec4647")]:
-        a = agg[agg.sign == sign]
-        ax.scatter(st.lon.reindex(a.station_id), st.lat.reindex(a.station_id), s=12 + 9 * a.n, c=c,
-                   edgecolor="white", lw=0.8, zorder=3, alpha=0.9)
-    ax.scatter(st.lon[depot], st.lat[depot], marker="*", s=420, c=INK, edgecolor="white", lw=1.2, zorder=4)
-    ax.annotate("Depot", (st.lon[depot], st.lat[depot]), xytext=(-14, 12), textcoords="offset points",
-                fontweight="bold", ha="right", bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.85),
-                zorder=5)
-    seen = st.loc[st.index.intersection(list(stops.station_id) + [depot])]
-    padx, pady = 0.25 * np.ptp(seen.lon), 0.25 * np.ptp(seen.lat)
-    ax.set_xlim(seen.lon.min() - padx, seen.lon.max() + padx)
-    ax.set_ylim(seen.lat.min() - pady, seen.lat.max() + pady)
-    h = ax.get_legend_handles_labels()
-    sz = lambda n: np.sqrt(12 + 9 * n)
-    extra = [Line2D([], [], ls="", marker="o", ms=sz(5), mfc="#008a17", mec="white", label="Bikes dropped (5)"),
-             Line2D([], [], ls="", marker="o", ms=sz(15), mfc="#008a17", mec="white", label="Bikes dropped (15)"),
-             Line2D([], [], ls="", marker="o", ms=sz(5), mfc="#ec4647", mec="white", label="Bikes picked up (5)"),
-             Line2D([], [], ls="", marker="o", ms=sz(15), mfc="#ec4647", mec="white", label="Bikes picked up (15)"),
-             Line2D([], [], ls="", marker="o", ms=3, mfc="#c8c8c8", mec="none", label="Other stations")]
-    ax.legend(h[0] + extra, h[1] + [e.get_label() for e in extra], loc="upper left", fontsize=8.5,
-              labelspacing=0.9, borderpad=0.2, bbox_to_anchor=(1.0, 1.0))
-    ax.set_title(title)
-    ax.text(0, -0.03, note, transform=ax.transAxes, fontsize=8.5, color=INK2, va="top")
-    save(fig, name)
+    ext = extent(st, list(g.station_id) + [depot], pad=0.1, aspect=1.0)
+    fig = plt.figure(figsize=(14, 7.6))
+    ax = fig.add_axes([0.0, 0.08, 0.56, 0.84])
+    map_axes(ax)
+    basemap(ax, ext)
+    draw_routes(ax, res, net, st, vans=[van], numbers=True)
+    ax.legend(*size_legend(*ax.get_legend_handles_labels()), loc="lower left", fontsize=8, framealpha=0.9,
+              frameon=True, edgecolor="none")
+    ax.set_title(f"2. One van up close: van {van + 1} of the stochastic LP plan, night of 2026-11-17")
+    ax.text(0, -0.015, "Numbers = stop order. " + ATTRIB, transform=ax.transAxes, fontsize=7.5, color=INK2, va="top")
+
+    a2 = fig.add_axes([0.62, 0.50, 0.37, 0.38])
+    t = np.r_[0, g.arrive_min.to_numpy()] / 60
+    load = np.r_[0, g.load_after.to_numpy()]
+    a2.step(t, load, where="post", color=VAN_COLORS[van], lw=1.8)
+    v = g[g.action != "depot"]
+    a2.scatter(v.arrive_min / 60, v.load_after, c=np.where(v.action == "pick", PICK, DROP), s=22, zorder=3,
+               edgecolor="white", lw=0.6)
+    a2.axhline(config.VAN_CAPACITY, color=INK2, ls="--", lw=1)
+    a2.text(0.05, config.VAN_CAPACITY + 0.6, f"van capacity {config.VAN_CAPACITY}", fontsize=8, color=INK2)
+    a2.set_xlim(0, 6.1), a2.set_ylim(0, config.VAN_CAPACITY + 3)
+    a2.set_xticks(range(7), [f"{h:02d}:00" for h in range(7)])
+    a2.set_ylabel("Bikes on the van")
+    a2.set_title("Bikes on board through the night", fontsize=10)
+
+    picked, dropped = -v.bikes.clip(upper=0).sum(), v.bikes.clip(lower=0).sum()
+    busy = (v.leave_min - v.arrive_min).sum()
+    back = g.arrive_min.iloc[-1]
+    a3 = fig.add_axes([0.62, 0.08, 0.37, 0.30])
+    a3.axis("off")
+    txt = (f"Van {van + 1} in numbers\n\n"
+           f"  {len(v)} stops: {(v.action == 'pick').sum()} pick-ups, {(v.action != 'pick').sum()} drop-offs\n"
+           f"  {picked} bikes picked up, {dropped} dropped off\n"
+           f"  {busy / 60:.1f} h loading and unloading, {(back - busy) / 60:.1f} h driving\n"
+           f"  back at the depot at {int(back // 60):02d}:{int(back % 60):02d}\n\n"
+           "It fills up at overfull stations (red), empties at stations\n"
+           "that will run out of bikes (green), and repeats: the load\n"
+           "goes up and down between 0 and 20 all night.")
+    a3.text(0, 1, txt, va="top", fontsize=9.5, color=INK, family="monospace")
+    NUM["one_van"] = {"van": van + 1, "stops": len(v), "picks": int((v.action == "pick").sum()), "picked": picked,
+                      "dropped": dropped, "busy_h": busy / 60, "back_min": back}
+    save(fig, "02_routes_one_van.png")
+
+
+def fig_map_adp(res0, res, net, st):
+    ids = list(res0["stops"].station_id) + list(res["stops"].station_id)
+    ext = extent(st, ids, pad=0.06, aspect=0.9)
+    fig, axs = plt.subplots(1, 2, figsize=(15, 8.6))
+    for ax, r, title in [(axs[0], res0, "Step 1: night shift 00:00–06:00"),
+                         (axs[1], res, "Step 2: noon shift 12:00–18:00 (re-planned at 12:00)")]:
+        map_axes(ax)
+        basemap(ax, ext)
+        draw_routes(ax, r, net, st)
+        s = r["stats"]
+        ax.set_title(title, fontsize=11)
+        ax.legend(loc="upper left", fontsize=8, frameon=True, framealpha=0.9, edgecolor="none")
+        ax.text(0, -0.015, f"{s['bikes_moved']} bikes moved at {s['stations_visited']} stations, "
+                f"{s['van_minutes']:,.0f} van-minutes", transform=ax.transAxes, fontsize=9, color=INK2, va="top")
+    h, l = size_legend()
+    fig.legend(h, l, loc="lower center", ncol=6, fontsize=8.5, bbox_to_anchor=(0.5, -0.01))
+    fig.suptitle("3. Adaptive model (ADP, 2 steps), Tue 2026-11-17: the same 4 vans decide twice",
+                 x=0.01, ha="left", fontweight="bold", fontsize=12)
+    fig.text(0.01, -0.035, ATTRIB, fontsize=8, color=INK2)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.97))
+    NUM["map_adp"] = {"night": {k: res0["stats"][k] for k in ("bikes_moved", "stations_visited", "van_minutes")},
+                      "noon": {k: res["stats"][k] for k in ("bikes_moved", "stations_visited", "van_minutes")}}
+    save(fig, "03_routes_adp_two_steps.png")
 
 
 def fig_routes():
     res, net = routes_slp()
-    s = res["stats"]
-    NUM["map_slp"] = {k: s[k] for k in ("bikes_moved", "stations_visited", "van_minutes", "share_delivered")}
-    route_map(res, net, "Stochastic LP night shift, 2026-11-17 (4 vans, 6 h)",
-              f"{s['bikes_moved']} bikes moved at {s['stations_visited']} stations, "
-              f"{s['van_minutes']:,.0f} van-minutes. Routes recomputed with the settings of results/runs.csv.\n"
-              "Map zoomed to the area the vans work in; outlying stations are not shown.",
-              "01_routes_slp_night.png")
-    res0, res = routes_adp_noon(net)
-    s = res["stats"]
-    NUM["map_adp"] = {"night_moved": res0["stats"]["bikes_moved"],
-                      **{k: s[k] for k in ("bikes_moved", "stations_visited", "van_minutes", "share_delivered")}}
-    route_map(res, net, "ADP (2 steps) noon shift, 2026-11-17 (4 vans from 12:00, 6 h)",
-              f"{s['bikes_moved']} bikes moved at {s['stations_visited']} stations, "
-              f"{s['van_minutes']:,.0f} van-minutes (night shift that day: {res0['stats']['bikes_moved']} bikes).\n"
-              "Map zoomed to the area the vans work in; outlying stations are not shown.",
-              "01b_routes_adp_noon.png")
+    st = stations_xy(net)
+    NUM["map_slp"] = {k: res["stats"][k] for k in ("bikes_moved", "stations_visited", "van_minutes",
+                                                   "share_delivered")}
+    fig_map_all(res, net, st)
+    fig_map_one_van(res, net, st, van=0)
+    res0, r = routes_adp(net)
+    fig_map_adp(res0, r, net, st)
 
 
 # ---------------------------------------------------------------- 2. morning comparison
@@ -186,7 +344,7 @@ def fig_morning():
     ax.set_title("Morning rush: night rebalancing with each policy")
     NUM["morning"] = t.loc[order + ["hindsight"], ["failed_pickups", "failed_returns", "failure_cost",
                                                    "failure_cost_vs_bluebikes", "bikes_moved", "cost"]]
-    save(fig, "02_morning_policies.png")
+    save(fig, "04_morning_policies.png")
 
 
 # ---------------------------------------------------------------- 3. full-day ladder
@@ -225,7 +383,7 @@ def fig_day():
               labels=["re-plans during the day (vans also work by day)", "night shift only"], loc="lower right",
               fontsize=8.5)
     NUM["day"] = L
-    save(fig, "03_full_day_ladder.png")
+    save(fig, "05_full_day_ladder.png")
 
 
 # ---------------------------------------------------------------- 4. value of deciding more often
@@ -253,7 +411,7 @@ def fig_epochs():
     ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: fmt(v)))
     ax.set_title("Value of deciding more often (2–4 steps share the same 6 h of day van time)")
     ax.legend(loc="upper right", fontsize=8.5)
-    save(fig, "04_decision_epochs.png")
+    save(fig, "06_decision_epochs.png")
 
 
 # ---------------------------------------------------------------- 5. failures saved by protection
@@ -323,7 +481,7 @@ def fig_protection():
     fig.suptitle("Failures saved by protecting against forecast uncertainty (06–10, 7 test mornings)",
                  x=0.01, ha="left", fontweight="bold", fontsize=11.5)
     fig.tight_layout()
-    save(fig, "05_failures_saved_by_protection.png")
+    save(fig, "07_failures_saved_by_protection.png")
 
 
 # ---------------------------------------------------------------- 6. stress test
@@ -357,7 +515,7 @@ def fig_stress():
                  ha="left", fontweight="bold", fontsize=11.5)
     fig.tight_layout()
     NUM["stress"] = t.pivot(index="sigma", columns="policy", values=["mean", "cvar95"])
-    save(fig, "06_stress_forecast_error.png")
+    save(fig, "08_stress_forecast_error.png")
 
 
 # ---------------------------------------------------------------- 7. fleet size
@@ -387,7 +545,7 @@ def fig_fleet():
     ax.legend(loc="lower left", fontsize=8.5)
     NUM["fleet"] = s.set_index(["policy", "value"])[["failure_cost", "failure_cost_vs_bluebikes", "bikes_moved"]]
     NUM["fleet_check_sweep_vans"] = v
-    save(fig, "07_fleet_size.png")
+    save(fig, "09_fleet_size.png")
 
 
 # ---------------------------------------------------------------- 8. how much protection
@@ -439,7 +597,7 @@ def fig_ushapes():
                  fontweight="bold", fontsize=11.5)
     fig.tight_layout()
     NUM["k"] = k
-    save(fig, "08_how_much_protection.png")
+    save(fig, "10_how_much_protection.png")
 
 
 # ---------------------------------------------------------------- 9. Benders
@@ -459,7 +617,7 @@ def fig_benders():
     ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: fmt(v)))
     ax.set_title("Benders decomposition, 2026-11-17, 5 scenarios")
     ax.legend(fontsize=8.5, loc="upper right")
-    save(fig, "09_benders_convergence.png")
+    save(fig, "11_benders_convergence.png")
 
 
 # ---------------------------------------------------------------- extra 10. VSS / EVPI
@@ -486,7 +644,7 @@ def fig_vss():
     ax.set_ylim(0, v.no_moves.max() * 1.25)
     NUM["vss"] = {"VSS": v.VSS.sum(), "EEV": v.EEV.sum(), "vss_pct": vss, "EVPI": v.EVPI.sum(), "RP": v.RP.sum(),
                   "evpi_pct": evpi, "vss_days_positive": int((v.VSS > 0).sum())}
-    save(fig, "10_vss_evpi.png")
+    save(fig, "12_vss_evpi.png")
 
 
 # ---------------------------------------------------------------- extra 11. morning vs evening
@@ -520,13 +678,13 @@ def fig_when():
     ax.set_title("Where the day's cost comes from: most failures happen after the morning\n"
                  "(% = share of the failure cost that falls after 10:00)")
     NUM["when"] = (d.cost_evening / d.failure_cost)
-    save(fig, "11_morning_vs_rest_of_day.png")
+    save(fig, "13_morning_vs_rest_of_day.png")
 
 
 if __name__ == "__main__":
     FIG.mkdir(parents=True, exist_ok=True)
-    for f in (fig_morning, fig_day, fig_epochs, fig_protection, fig_stress, fig_fleet, fig_ushapes, fig_benders,
-              fig_vss, fig_when, fig_routes):
+    for f in (fig_routes, fig_morning, fig_day, fig_epochs, fig_protection, fig_stress, fig_fleet, fig_ushapes,
+              fig_benders, fig_vss, fig_when):
         f()
     pd.set_option("display.width", 200, "display.max_columns", 30)
     for k, v in NUM.items():
