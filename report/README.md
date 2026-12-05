@@ -45,6 +45,7 @@ reproduce the logged runs exactly.
 | 11 | [Benders](#11-benders-convergence) | Can decomposition solve the two-stage model? |
 | 12 | [VSS and EVPI](#12-value-of-the-stochastic-solution-and-of-perfect-information) | How much are scenarios worth, and how much is perfect foresight worth? |
 | 13 | [Morning vs rest of day](#13-where-the-days-cost-comes-from) | When in the day do failures happen? |
+| 14–15 | [Two van routes](#14-15-two-van-routes) | What does the routing heuristic output for single vans? |
 
 ---
 
@@ -259,3 +260,14 @@ knowing the future, not from the model. These are in-sample numbers. PLAN §14.3
 **What it shows.** **69–74% of the failure cost falls after 10:00**, for every policy. A night-only plan fixes
 part of the morning but can do little about the evening. That is why the daytime re-planning in Figures 5–6
 gives the biggest gains.
+
+### 14–15. Two van routes
+
+![Van 2](figures/14_route_van2.png) ![Van 3](figures/15_route_van3.png)
+
+**How to read it.** Same night and plan as Figures 1–2 (Nov 17, stochastic LP), vans 2 and 3. Numbers are the stop
+order; below each map, the bikes on board through the night.
+
+**What it shows.** Van 2: **31 stops, 56 bikes picked up and 56 dropped, back at 05:57**. Van 3: **29 stops, 51 bikes,
+back at 05:53**. Each reaches the 20-bike capacity once. Used in report Section 4.8 to show the routing output.
+

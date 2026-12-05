@@ -1,0 +1,700 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.0cm]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt,topsep=3pt,parsep=0pt}
+\titlespacing*{\section}{0pt}{12pt}{5pt}
+\titlespacing*{\subsection}{0pt}{9pt}{3pt}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+
+\newcommand{\dhat}{\hat d}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\keyfinding}[1]{\par\smallskip\noindent\fcolorbox{blue!40!black}{blue!4}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\small #1}}\par\smallskip}
+
+\title{\vspace{-1.2cm}\textbf{Moving the Right Bikes at the Right Time:\\Optimizing Van Rebalancing for Bluebikes Boston}}
+\author{Gianluca Pisa \qquad James Wreh\\[2pt]
+\small MIT 15.C57 Optimization Methods --- Final project report}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.6cm}
+
+\begin{abstract}
+\noindent Every weekday morning, commuters empty Bluebikes stations in residential neighbourhoods and fill the
+stations near offices and universities. Riders then find no bike to take, or no free dock to return one.
+Bluebikes moves bikes with a small fleet of vans. We built a pipeline that decides \emph{how many bikes
+each station should hold} and \emph{when to move them}, using our own 5-minute log of all 578 stations and
+12 months of trips. We formulate the problem as a linear program, show that it is also a min-cost network flow
+(and get the same optimum with three different solvers), and then add uncertainty step by step: a robust LP,
+a robust second-order cone program, a stochastic LP over 245 past mornings, a two-stage stochastic program
+and a multi-step approximate dynamic program. Replayed on 7 real test days, the stochastic night plan cuts the
+morning failure cost by \textbf{35\%} compared with what happened in reality, using the same 4 vans as Bluebikes.
+Over a full day, \emph{when} the vans decide matters more than \emph{how} uncertainty is modelled: re-planning four
+times a day reduces the full objective by \textbf{9.1\%}.
+\end{abstract}
+
+%=====================================================================
+\section{Which problem did we address?}
+%=====================================================================
+
+Bluebikes is the bike-sharing system of Boston, Cambridge and the surrounding cities, with about 600 docking
+stations. A rider takes a bike from a dock at one station and returns it to a free dock at another one.
+Demand is very unbalanced in space and time: in the morning, people ride \emph{from} home \emph{to} work, so
+residential stations run out of bikes and stations in Kendall Square, the Financial District or the Seaport
+run out of free docks. In the evening the flow reverses.
+
+A rider can fail in two ways:
+\begin{itemize}
+  \item \textbf{failed pickup}: the station is empty, so the rider cannot start a trip;
+  \item \textbf{failed return}: the station is full, so the rider has to ride to another station.
+\end{itemize}
+A failed pickup is worse than a failed return: the first loses a whole trip, the second costs a detour. We
+weight them $e = 3$ and $f = 1$, and we charge $\lambda = \$1$ for every bike a van moves (the cost estimated
+in a previous Bluebikes study). The \textbf{full objective}, used for every comparison in this report, is
+\begin{equation}
+\text{cost} \;=\; 3\cdot(\text{failed pickups}) \;+\; 1\cdot(\text{failed returns}) \;+\; 1\cdot(\text{bikes moved}).
+\label{eq:objective}
+\end{equation}
+Lower is better. We also report the raw number of failures, which does not depend on the weights.
+
+\textbf{The decision.} Bluebikes has 4--5 vans that carry about 20 bikes each. We decide, for every
+station $i$, the number of bikes $y_i$ it should hold at the start of a period (for example at 06:00, before the
+morning rush), and the van routes that bring the stations from their current inventory to these targets.
+The first version plans one \emph{night shift} (00:00--06:00) that prepares the stations for the morning peak
+(06:00--10:00). We then extend it to the whole day (06:00--24:00), where the vans can re-plan at noon or several
+times a day. All models use the same vans: 4 vans, 20 bikes each, 6 hours per shift, real road travel times,
+5 minutes per stop plus 30 seconds per bike.
+
+%=====================================================================
+\section{Why does it matter?}
+%=====================================================================
+
+\begin{itemize}
+  \item \textbf{Riders and revenue.} Each failed pickup is a lost ride, and a rider who often finds an empty station
+  stops relying on the system. In our test week, about \textbf{580 riders per weekday morning} met an empty or full
+  station (4,087 failures over 7 mornings, between 06:00 and 10:00 only), and about 3,500 per full day.
+  \item \textbf{Vans are expensive and scarce.} Rebalancing is one of the largest operating costs of a bike-share
+  system. With only 4--5 vans for $\sim$600 stations, \emph{which} stations the vans visit matters much more than
+  how many vans there are (we show this in Section~\ref{sec:fleet}).
+  \item \textbf{The night is unused.} Our logs show that Bluebikes' vans essentially do not work at night: between
+  01:00 and 05:00 we saw 0--2 van-sized inventory jumps in two weeks. At night the stations do not move, traffic is
+  light, and the vans could prepare the system for the morning. Our night plan is a real ``what if'' for the operator.
+  \item \textbf{It is a hard optimization problem.} Uncertain demand, 578 stations coupled by a shared fleet, and decisions over
+  time: a good test for LP, network flows, robust and stochastic optimization, decomposition and dynamic programming.
+\end{itemize}
+
+%=====================================================================
+\section{Which data were used?}
+%=====================================================================
+
+We did not want to spend most of the project on data, but a fair evaluation needed some care. In short:
+
+\begin{itemize}
+  \item \textbf{Our own station log (the key dataset).} Bluebikes publishes only the \emph{live} state of each station
+  (GBFS feed), not its history. We wrote a scraper that runs on GitHub Actions and saves the number of bikes and free
+  docks at every station \textbf{every 5 minutes}, from November 10, 2026 on ($\sim$600 stations, about 170{,}000 readings per day).
+  It gives us the bikes at 02:00 ($b_i$), the usable docks ($C_i$) and the real 5-minute flows of each test day.
+  \item \textbf{Trip histories.} 12 months of completed trips (Nov 2025--Oct 2026, 4.6 million trips) from Bluebikes'
+  public data. We use them to forecast demand and to build \emph{scenarios} (past mornings and days).
+  \item \textbf{Weather forecasts} (Open-Meteo, rain and temperature at 06--10) and a \textbf{school-term flag},
+  as inputs of the forecast; \textbf{road travel times} between stations from OSRM (OpenStreetMap).
+\end{itemize}
+
+\textbf{Main data steps.}
+(1)~\emph{Forecast}: for each station we forecast the net outflow $\dhat_i$ (bikes taken minus bikes returned) over
+06--10, with an 8-week average corrected by a per-station regression on rain, temperature, day of week and school term.
+It reduces the forecast error (RMSE) by 3.7\% compared with the plain 8-week average. The forecast error on October,
+a month the model had not seen, gives each station's standard deviation $s_i$.
+(2)~\emph{Hidden demand}: trips only show riders who \emph{did} find a bike. When a station is empty, the riders
+who leave are never recorded. We scale up the demand in hours when a station is usually empty or full (at most $\times3$);
+this adds 6.8\% pickups and 11.5\% returns.
+(3)~\emph{Van moves}: in the logs, jumps of 8 or more bikes in 5 minutes are Bluebikes' vans, not riders. We remove
+them, so that every policy is tested on the riders only.
+(4)~\emph{Valet stations}: two stations (Ames St and Longwood Ave) have staff who stack extra bikes, so they never
+look full. We exclude them, leaving \textbf{578 stations}.
+
+\textbf{Tuning and test days.} Trips end on October 31 and our logs start on November 10, so we learn from the trips
+and test on the logs. Settings (protection levels, scenario window, prices) were chosen on 3 \emph{tuning} days
+(Nov 12, 13, 16). All results are on 7 separate \emph{test} weekdays (Nov 17--20 and 23--25), that the choices never saw.
+
+%=====================================================================
+\section{How did we tackle the problem?}
+%=====================================================================
+
+The pipeline has three parts, which are the same for every model:
+\begin{center}
+\begin{tikzpicture}[node distance=0.45cm, box/.style={draw, rounded corners, fill=blue!6, align=center,
+  font=\small, minimum height=1.0cm, text width=3.7cm}, >=Stealth]
+\node[box] (a) {\textbf{1. Targets}\\ how many bikes $y_i$\\ each station should hold};
+\node[box, right=of a] (b) {\textbf{2. Routing}\\ van routes that bring\\ the stations to $y_i$};
+\node[box, right=of b] (c) {\textbf{3. Replay}\\ count failures on the\\ real day, 5 min at a time};
+\draw[->, thick] (a) -- (b);
+\draw[->, thick] (b) -- (c);
+\end{tikzpicture}
+\end{center}
+Step~1 is where the models differ, and it is the focus of this report (Sections~\ref{sec:lp}--\ref{sec:adp}).
+Steps~2 and~3 are explained in Section~\ref{sec:routing}.
+
+\subsection{Notation}
+For a night, station $i\in\{1,\dots,n\}$, $n = 578$:
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{\qquad}ll@{}}
+\toprule
+$b_i$ & bikes at the station at 02:00 (known) & $y_i$ & bikes at 06:00 (\textbf{decision}) \\
+$C_i$ & usable docks (bikes + free docks) & $d_i$ & net outflow 06--10 (uncertain) \\
+$\dhat_i,\ s_i$ & forecast of $d_i$ and its standard deviation & $M$ & optional limit on bikes moved \\
+$e,f,\lambda$ & cost of a failed pickup, return, bike moved & $k$ & protection level (robust LP)\\
+\bottomrule
+\end{tabular}
+\end{center}
+If station $i$ starts the morning with $y_i$ bikes and $d_i$ more bikes leave than arrive, then (looking at the whole
+morning at once)
+\[
+\text{failed pickups}_i = \max(0,\ d_i - y_i), \qquad \text{failed returns}_i = \max(0,\ y_i - d_i - C_i).
+\]
+The first is positive when more bikes leave than the station holds; the second when more bikes arrive than there are
+free docks ($C_i - y_i$). A good $y_i$ lies between the two: enough bikes for the riders who leave, enough free docks
+for those who arrive.
+
+\textbf{A toy station.} Take a station with $C_i = 20$ docks that starts the morning with $y_i = 8$ bikes (so 12 free docks).
+The three possible kinds of morning give:
+\begin{center}
+\small
+\begin{tabular}{@{}lccl@{}}
+\toprule
+Morning & Failed pickups & Failed returns & What happens\\
+ & $\max(0, d_i - y_i)$ & $\max(0, y_i - d_i - C_i)$ & \\
+\midrule
+$d_i = 12$ (busy departures)  & $\max(0, 12-8) = 4$ & $\max(0, 8-12-20) = 0$ & empty: 4 riders find no bike\\
+$d_i = 3$ (quiet) & $\max(0, 3-8) = 0$  & $\max(0, 8-3-20) = 0$  & ends with 5 bikes: no failure\\
+$d_i = -15$ (busy arrivals) & $\max(0, -15-8) = 0$ & $\max(0, 8+15-20) = 3$ & full: 3 riders find no dock\\
+\bottomrule
+\end{tabular}
+\end{center}
+At most one of the two can be positive, and each is zero exactly when the station copes. With $y_i = 8$ the station can absorb
+anything from 8 more departures to 12 more arrivals; the choice of $y_i$ moves this window.
+
+\subsection{The basic model: a linear program}\label{sec:lp}
+
+The cost above is not linear because of the $\max(\cdot)$, and neither is the number of bikes moved, $|y_i - b_i|$.
+Both are fixed with the standard trick of extra variables that sit \emph{above} the nonlinear function: since we
+minimize, they come down to touch it at the optimum. With $u_i$ (failed pickups), $v_i$ (failed returns) and
+$w_i$ (bikes moved in or out of station $i$), the \textbf{deterministic LP} is
+\begin{align}
+\min_{y,u,v,w}\quad & \sum_{i} \big(e\,u_i + f\,v_i\big) \;+\; \frac{\lambda}{2}\sum_i w_i \label{eq:lp-obj}\\
+\text{s.t.}\quad
+& u_i \ge \dhat_i - y_i && \text{failed pickups: shortage of bikes}\label{eq:lp-u}\\
+& v_i \ge y_i - C_i - \dhat_i && \text{failed returns: shortage of docks}\label{eq:lp-v}\\
+& w_i \ge y_i - b_i && \text{bikes dropped at station } i\label{eq:lp-w}\\
+& w_i \ge b_i - y_i && \text{bikes picked up at station } i\label{eq:lp-w2}\\
+& \textstyle\sum_i y_i = \sum_i b_i && \text{vans move bikes, they do not create them}\label{eq:lp-cons}\\
+& \tfrac12 \textstyle\sum_i w_i \le M && \text{(optional) van budget}\label{eq:lp-budget}\\
+& 0 \le y_i \le C_i && \text{a station holds at most } C_i \text{ bikes}\label{eq:lp-bounds}\\
+& u_i \ge 0,\ \ v_i \ge 0 && \text{no negative failures}\label{eq:lp-nonneg}
+\end{align}
+(all station constraints hold for every $i = 1,\dots,n$).
+\textbf{What each constraint means.}
+\begin{itemize}
+\item \eqref{eq:lp-u}, \eqref{eq:lp-v} and \eqref{eq:lp-nonneg}: $u_i$ and $v_i$ must be at least the shortage of bikes and
+  of docks, and at least 0. They are never larger at the optimum, because they cost money, so $u_i = \max(0, \dhat_i - y_i)$ and
+  $v_i = \max(0, y_i - C_i - \dhat_i)$, exactly the two failure counts above.
+\item \eqref{eq:lp-w} and \eqref{eq:lp-w2}: together, $w_i \ge |y_i - b_i|$. Every bike moved is counted twice (once where it is picked up, once where
+  it is dropped), hence the factor $\frac12$ in the objective and in the budget.
+\item \eqref{eq:lp-cons}: the total number of bikes in the system does not change overnight; bikes taken from some stations
+  must be dropped at others.
+\item \eqref{eq:lp-budget}: a cap on how many bikes the fleet can move in one shift. On the tuning days the best one-step
+  night plan used no cap, because the 6-hour van shift already limits what the routing delivers; the two-step and
+  multi-step models use $M = 240$, about what 4 vans move in 6 hours.
+\item \eqref{eq:lp-bounds}: a station cannot hold a negative number of bikes or more bikes than its docks.
+\end{itemize}
+With 578 stations the LP has about 2{,}300 variables and solves in 0.05 seconds with HiGHS.
+
+\subsection{The same problem as a min-cost network flow}\label{sec:netflow}
+
+The LP has a special structure: every bike is either kept at its station or carried by a van from one station to
+another, and the cost of each station depends only on its own $y_i$. This is a \textbf{min-cost flow} problem, where
+each unit of flow is one bike. Figure~\ref{fig:network} shows the network.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Stealth, every node/.style={font=\small},
+  st/.style={circle, draw, fill=blue!8, minimum size=0.75cm, inner sep=0pt},
+  sp/.style={circle, draw, fill=gray!15, minimum size=0.85cm, inner sep=0pt},
+  lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+\node[sp] (S) at (0,0) {$S$};
+\node[st] (1) at (3.6,1.8) {$1$};
+\node[st] (2) at (3.6,0) {$i$};
+\node[st] (3) at (3.6,-1.8) {$n$};
+\node at (3.6,0.95) {$\vdots$};
+\node at (3.6,-0.85) {$\vdots$};
+\node[sp] (Hout) at (2.0,-3.6) {$H_{\text{out}}$};
+\node[sp] (Hin) at (5.6,-3.6) {$H_{\text{in}}$};
+\node[sp] (T) at (11.2,0) {$T$};
+\draw[->] (S) -- node[lab, above, sloped] {cap $b_1$} (1);
+\draw[->] (S) -- node[lab, above] {cap $b_i$, cost 0} (2);
+\draw[->] (S) -- node[lab, below, sloped] {cap $b_n$} (3);
+\draw[->, red!70!black, thick] (2) to[bend left=35] node[lab, right, pos=0.85] {pick up: cost $\lambda/2$} (Hin);
+\draw[->, thick] (Hin) -- node[lab, below] {van budget: cap $M$} (Hout);
+\draw[->, green!45!black, thick] (Hout) -- node[lab, left, pos=0.45] {drop off: cost $\lambda/2$} (3);
+\draw[->, blue!60!black] (1) -- (T);
+\draw[->, blue!60!black, line width=1.3pt] (2) -- node[lab, above, pos=0.42] {$C_i$ unit arcs, costs $\Delta G_i(1)\le\dots\le\Delta G_i(C_i)$} (T);
+\draw[->, blue!60!black] (3) -- (T);
+\node[font=\scriptsize, blue!60!black, align=center] at (9.6,-1.5) {flow $i\to T$ = $y_i$\\(bikes at 06:00)};
+\end{tikzpicture}
+\caption{The target problem as a min-cost flow. Each unit of flow is one bike. $S$ supplies $b_i$ bikes to station $i$
+(where they are at 02:00). A bike can stay, or be picked up by a van (arc to $H_{\text{in}}$, cost $\lambda/2$) and dropped
+at another station (arc from $H_{\text{out}}$, cost $\lambda/2$); the arc $H_{\text{in}}\to H_{\text{out}}$ carries the
+van budget $M$. The flow from station $i$ to the sink $T$ is the number of bikes $y_i$ at 06:00. It goes through $C_i$
+parallel arcs of capacity 1; the $k$-th costs $\Delta G_i(k) = G_i(k) - G_i(k-1)$, the extra failure cost of having $k$
+bikes instead of $k-1$.}
+\label{fig:network}
+\end{figure}
+
+\textbf{Why it is the same problem.} Write the failure cost of station $i$ as a function $G_i(y)$ of its 06:00 bikes.
+In the deterministic LP, $G_i(y) = e\max(0,\dhat_i - y) + f\max(0, y - C_i - \dhat_i)$; in the stochastic model of
+Section~\ref{sec:slp} it is an average of such functions over many scenarios. In both cases it is \emph{convex}: each extra
+bike helps a little less than the one before (or hurts a little more). So the unit arcs $i\to T$ get dearer as $k$ grows,
+and the cheapest flow fills them in order: sending $y_i$ units costs exactly $G_i(y_i) - G_i(0)$. Flow conservation at
+station~$i$ reads $b_i + (\text{bikes dropped}) = (\text{bikes picked up}) + y_i$, which is constraints~\eqref{eq:lp-w}--\eqref{eq:lp-w2}
+in another form, and the total flow into $T$ is $\sum_i b_i$, which is constraint~\eqref{eq:lp-cons}.
+
+\textbf{Why it is useful.} Network matrices are \emph{totally unimodular}: with integer supplies and capacities, every
+vertex of the feasible region is integral. So the optimal number of bikes is a whole number at every station, with no
+rounding. We solved the network in two ways: our own \textbf{successive shortest paths} algorithm (Dijkstra with node
+potentials, one bike per augmenting path) and the \textbf{network simplex} of \texttt{networkx}, and compared with the
+LP solved by HiGHS.
+
+\begin{table}[H]
+\centering\small
+\caption{The stochastic target problem (Section~\ref{sec:slp}) solved as an LP and with two network-flow algorithms, on the same 10 nights (3 tuning + 7 test). Objective = expected failure cost over the scenarios + moving cost, before routing.}
+\label{tab:netflow}
+\begin{tabular}{@{}llrrrl@{}}
+\toprule
+Budget & Solver & Objective & Bikes moved & Time/night & Same optimum? \\
+\midrule
+none & LP (HiGHS)                  & 8{,}830.49 & 2{,}896 & 0.06 s & --- \\
+none & Network simplex (networkx) & 8{,}830.49 & 2{,}896 & 1.8 s  & yes, 10/10 nights \\
+none & Succ.\ shortest paths (ours) & 8{,}830.49 & 2{,}896 & 4.7 s  & yes, 10/10 nights \\
+\midrule
+$M=240$ & LP (HiGHS)               & 9{,}055.22 & 2{,}331 & 0.04 s & --- \\
+$M=240$ & Network simplex (networkx) & 9{,}055.22 & 2{,}331 & 0.9 s  & yes, 10/10 nights \\
+$M=240$ & Succ.\ shortest paths (ours) & 9{,}055.22 & 2{,}331 & 4.5 s  & yes, 10/10 nights \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\keyfinding{\textbf{As expected, the network flow and the LP give exactly the same optimum on every night}, with and
+without the bike budget, and the LP solution was never fractional at any station. This is what total unimodularity
+predicts. (On one night the network simplex returned a different $y$ with the same cost: an alternative optimum.)
+The general LP solver is the fastest in practice, but the network view explains \emph{why} the answer is integral and
+gives the fast sub-problem we reuse inside the dynamic program of Section~\ref{sec:adp}.}
+
+\subsection{Protecting against forecast errors: robust optimization}\label{sec:robust}
+
+The deterministic LP trusts the forecast $\dhat_i$ completely. Real mornings differ: on October mornings the forecast
+was off by about 4 bikes per station (RMSE 3.7). Robust optimization plans for the \emph{worst} demand in an uncertainty set.
+
+\textbf{Robust LP (box set).} Assume $d_i$ can be anywhere in $[\dhat_i - k s_i,\ \dhat_i + k s_i]$. Failed pickups are
+worst at the top of the interval and failed returns at the bottom, so the robust problem is the same LP with
+\eqref{eq:lp-u}--\eqref{eq:lp-v} replaced by
+\[
+u_i \ge (\dhat_i + k s_i) - y_i, \qquad v_i \ge y_i - C_i - (\dhat_i - k s_i).
+\]
+$k=0$ is the deterministic LP. We tried $k\in\{0,1,2\}$; $k=1$ was best on the tuning days.
+
+\textbf{Robust SOCP (ellipsoid set).} The box assumes that \emph{every} station is at its worst at the same time, which is
+too pessimistic. Write $d_i = \dhat_i + s_i z_i$ and let the errors $z$ lie in
+$U = \{ z : \|z\|_2 \le \tau\sqrt{n},\ |z_i| \le 3 \}$: errors can be large at a few stations or moderate at many, but
+not large everywhere. The worst case of a sum over this set is computed with duality (the dual norm of the 2-norm is
+the 2-norm), which turns the min--max problem into one \textbf{second-order cone program} with a term
+$\tau\sqrt{n}\,\|p\|_2$ in the objective. It solves in 0.04 s (cvxpy/Clarabel); $\tau = 0.5$ was best on the tuning days.
+
+\subsection{Planning over scenarios: stochastic LP}\label{sec:slp}
+
+Instead of a worst case, we can minimize the \emph{average} cost over many possible mornings. We take \textbf{245 past
+weekday mornings} from the trips as scenarios, shift each station's scenarios so that their average equals the
+forecast $\dhat_i$, and replay each scenario in 5-minute steps from every possible starting inventory $x$. This gives
+\[
+G_i(x) = \frac{1}{S}\sum_{s=1}^{S} \Big( e\cdot \mathrm{FP}_{is}(x) + f\cdot \mathrm{FR}_{is}(x)\Big),
+\]
+the average failure cost of station $i$ if it starts the morning with $x$ bikes. Unlike the LPs above, this sees the
+\emph{order} of events: a station can run empty at 08:00 and fill up at 09:30 on the same morning. $G_i$ is convex and
+piecewise linear. The \textbf{stochastic LP} is
+\[
+\min_y \ \underbrace{\sum_i G_i(y_i)}_{\text{expected failure penalties}} + \underbrace{\frac{\lambda}{2}\sum_i |y_i - b_i|}_{\text{bikes moved}}
+\quad \text{s.t.}\quad \textstyle\sum_i y_i = \sum_i b_i,\ \ 0\le y_i\le C_i .
+\]
+\textbf{The failure penalties have not disappeared: they are inside $G_i$.} In the deterministic LP each station's penalty
+$e\,u_i + f\,v_i$ was computed from \emph{one} forecast morning; here $G_i(y_i)$ is the same penalty, $e\cdot$(failed pickups)
+$+ f\cdot$(failed returns), averaged over 245 mornings. Because we know $G_i$ at every whole number of bikes, we can write it
+linearly. Let $z_{ik}\in[0,1]$ mean ``station $i$ gets its $k$-th bike'', so $y_i = \sum_{k=1}^{C_i} z_{ik}$, and let
+$\Delta G_i(k) = G_i(k) - G_i(k-1)$ be the change in expected penalty from the $k$-th bike (negative while extra bikes still
+prevent failed pickups, positive once they start causing failed returns). Then
+\[
+\min_{z,w}\ \sum_i \Big( G_i(0) + \sum_{k=1}^{C_i} \Delta G_i(k)\, z_{ik} \Big) + \frac{\lambda}{2}\sum_i w_i
+\quad\text{s.t.}\quad w_i \ge \pm\Big(\sum_k z_{ik} - b_i\Big),\ \ \sum_{i,k} z_{ik} = \sum_i b_i,\ \ 0\le z_{ik}\le 1 .
+\]
+The first sum is exactly $\sum_i G_i(y_i)$: since $\Delta G_i(k)$ grows with $k$ (convexity), the LP always uses the cheap
+early bikes first. This LP has about 11{,}000 variables and is exactly the min-cost flow of Figure~\ref{fig:network}.
+
+\subsection{Re-planning during the day: two-stage stochastic program}\label{sec:twostage}
+
+About 70\% of the day's failures happen after 10:00 (Section~\ref{sec:findings}), so we extended the horizon to 06--24
+and gave the same 4 vans a second 6-hour shift at noon. Now the night plan should prepare not only the morning but also
+the noon decision, which will be made after seeing the real morning. This is a \textbf{two-stage stochastic program}:
+\[
+\min_y\ \underbrace{\tfrac{\lambda}{2}\sum_i |y_i - b_i|}_{\text{night moves}}
+\;+\; \underbrace{\max_{z\in U}\ \sum_i M_i(y_i, z_i)}_{\text{worst-case morning}}
+\;+\; \underbrace{\frac{1}{S}\sum_{s=1}^{S} Q(y,\xi_s)}_{\text{expected rest of the day}}
+\]
+with the same conservation, capacity and budget ($M_1 = 240$) constraints on $y$. The first stage ($y$) is decided at night.
+$Q(y,\xi_s)$ is the cost of the rest of day $s$ when the noon vans react optimally: an hourly LP where the inventory evolves
+as $x_{i,h+1} = x_{i,h} + (\text{returns}) - (\text{pickups}) + u_{i,h} - v_{i,h}$ with $0\le x_{i,h}\le C_i$ ($u$, $v$ are the
+failed pickups and returns, costing $e$ and $f$), and at 12:00 the vans move up to $M_2 = 240$ bikes at cost $\lambda$ each.
+Here too the failure penalties are inside the last two terms: $M_i(y_i,z_i) = e\max(0, d_i - y_i) + f\max(0, y_i - C_i - d_i)$
+is the morning penalty at station $i$ when its demand is $d_i = \mu_i + \sigma_i z_i$, and $Q$ contains $e\,u + f\,v$ for every hour.
+The middle term is a robust ``risk premium'' on the morning with a budget set (Bertsimas--Sim), turned into linear
+constraints with duality. We used 40 scenarios from the last 8 weeks.
+
+We solved it as one large LP with all scenarios (the \textbf{extensive form}, 35 s) and with our own \textbf{Benders
+decomposition} (a master problem in $y$, one subproblem per scenario returning a cut from its duals). Benders converged slowly
+(2.7\% gap after 200 iterations with in-out stabilisation, Figure~\ref{fig:benders}), so the results use the extensive form.
+We also solved the deterministic version (EV), which plans for the average day but still re-plans at noon.
+
+\subsection{Deciding many times a day: approximate dynamic programming}\label{sec:adp}
+
+The two-stage model cannot easily grow to 3 or 4 decisions. Dynamic programming can, but the exact state (the bikes at
+578 stations) is far too large. We use an \textbf{approximate} DP with two simplifications:
+\begin{enumerate}
+\item The value of the system is a \emph{sum of station values}: $V_t(x) \approx \sum_i V_{t,i}(x_i)$.
+\item The coupling between stations (a shared fleet) is replaced by a price $\mu$ per bike moved, a Lagrangian
+relaxation of the van budget ($\mu = 6$, chosen on the tuning days).
+\end{enumerate}
+Then each station's value is computed by backward recursion over the scenarios (last 8 weeks), from 24:00 back to the
+night. With $z$ = bikes right after decision $t$ and $x$ = bikes found at decision $t$:
+\[
+V_{t,i}(z) = \frac{1}{S}\sum_s \Big[\text{cost}_{t,i,s}(z) + W_{t+1,i}\big(\text{end}_{t,i,s}(z)\big)\Big],
+\qquad
+W_{t,i}(x) = \min_z\ \frac{\lambda+\mu}{2}|z - x| + V_{t,i}(z),
+\]
+where $\text{cost}_{t,i,s}(z)$ and $\text{end}_{t,i,s}(z)$ are the failure cost and the final inventory of a 5-minute replay
+of scenario $s$ until the next decision. In the real day, at each decision time we observe the real inventory $x$ and solve
+\[
+\min_y \sum_i V_{t,i}(y_i) + \frac{\lambda}{2}\sum_i |y_i - x_i|\quad \text{s.t.}\ \textstyle\sum_i y_i = \sum_i x_i,\ \ 0\le y_i\le C_i,\ \ \tfrac12\sum_i|y_i-x_i| \le M_t,
+\]
+which is again the \textbf{min-cost flow} of Figure~\ref{fig:network} with $G_i = V_{t,i}$. We test 1, 2, 3 and 4 decisions
+per day: the night shift plus 0, 1, 2 or 3 daytime re-plans (at 12; at 11 and 15; at 10, 13 and 16). \textbf{The total van
+time is always the same} (6 h at night + 6 h during the day, split over the daytime decisions), so more decisions do not mean
+more vans, only shorter and more frequent shifts.
+
+\begin{center}
+\begin{tikzpicture}[x=0.46cm, y=0.48cm, font=\scriptsize]
+\foreach \h in {0,3,6,9,12,15,18,21,24} {\draw[gray!50] (\h,0.5) -- (\h,-4.5); \node[gray] at (\h,0.9) {\h:00};}
+\fill[blue!12] (6,0.5) rectangle (10,-4.5); \node[blue!50!black] at (8,-4.95) {morning peak};
+\foreach \y/\lab/\list in {0/1 step/{}, -1/2 steps/{12}, -2/3 steps/{11,15}, -3/4 steps/{10,13,16}} {
+  \node[anchor=east] at (-0.3,\y) {\lab};
+  \fill[purple!60] (0,\y-0.25) rectangle (6,\y+0.25);
+  \foreach \t in \list {\fill[purple!60] (\t,\y) circle (0.2);}
+}
+\node[anchor=west] at (24.3,0) {night shift 00--06 only};
+\node[anchor=west] at (24.3,-1.5) {dots: daytime re-plans};
+\node[anchor=west] at (24.3,-2.5) {(6 h of day van time in total)};
+\end{tikzpicture}
+\end{center}
+
+\subsection{From targets to vans, and how we test}\label{sec:routing}
+
+\textbf{Routing.} The targets say \emph{how many} bikes to add or remove at each station; the vans must then deliver them.
+Exact vehicle routing with pickups and deliveries for $\sim$100 stops is out of reach in our time, so we use a
+\textbf{randomized heuristic}: all vans start empty at a depot (the station nearest the trip-weighted centre); the van that is
+free first picks at random one of the 3 closest stations it can still help (one with extra bikes if it has room, one short
+of bikes if it carries some), loads or unloads as much as possible, and continues; vans must be back by the end of the shift.
+We build 1{,}000 such plans and keep the best. The routing delivers 68--97\% of the moves the target model asks for, and
+\textbf{every model is evaluated on what the vans actually reach}, not on the ideal targets.
+Figure~\ref{fig:twovans} shows the output for two of the four vans on the night of Nov 17 (stochastic LP targets).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.35\linewidth]{14_route_van2.png}\hspace{0.04\linewidth}%
+\includegraphics[width=0.35\linewidth]{15_route_van3.png}
+\caption{Output of the routing heuristic for vans 2 and 3, night of Nov 17. Numbers give the stop order; red = pick-up,
+green = drop-off, dot size = bikes. Below each map: bikes on board through the night. Van 2 makes 31 stops and moves 56 bikes,
+van 3 makes 29 stops and moves 51; both are back at the depot a few minutes before 06:00. Each van alternates between
+nearby surplus and deficit stations, so its load goes up and down instead of filling once and emptying once.}
+\label{fig:twovans}
+\end{figure}
+
+\textbf{Replay.} For each test day and each policy, we start every station from the inventory the vans reached and apply
+the \emph{real} 5-minute changes in bikes from our log (with Bluebikes' own van moves removed). When the count drops below
+zero we record failed pickups; when it exceeds $C_i$, failed returns. When the real station was empty or full, we add the
+riders who usually try to use it at that hour (the hidden demand of Section~3). All policies face exactly the same riders;
+only the starting point and the van moves differ.
+
+\textbf{Benchmarks.} We compare our models with three reference policies.
+\begin{itemize}
+\item \textbf{Bluebikes}: the inventory we actually observed at 06:00. Bluebikes' vans do not work at night, so this is
+``no night rebalancing''.
+\item \textbf{Greedy rule (top 50)}: what an operator could do without any optimization model. (1)~Rank the stations by their
+average net outflow 06--10 over the last 8 weeks. (2)~Set the target of the 50 stations that lose the most bikes to
+\emph{full} ($y_i = C_i$) and the target of the 50 stations that gain the most bikes to \emph{empty} ($y_i = 0$); all other
+stations keep their bikes. (3)~Since vans cannot create bikes, only as many bikes are moved as both groups allow, starting
+from the most extreme stations. (4)~Route these targets with the same heuristic, vans and shift as our models. The number
+50 was chosen on the tuning days from $\{10, 25, 50, 100, 150\}$. The rule ignores uncertainty, the cost of moving bikes and
+all other stations.
+\item \textbf{Hindsight}: the best night plan if we had known each morning in advance; it is a bound, not a target.
+\end{itemize}
+
+%=====================================================================
+\section{What are the key findings?}\label{sec:findings}
+%=====================================================================
+
+\subsection{The morning rush: optimization beats rules, and uncertainty-aware models beat the forecast}
+
+\begin{table}[H]
+\centering\small
+\caption{Morning rush 06--10, night shift only, sum over the 7 test mornings. Failure cost = $3\cdot$FP + FR;
+full objective adds \$1 per bike moved. $^{\dagger}$Defined in Section~\ref{sec:routing}.}
+\label{tab:morning}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Policy & Failed & Failed & Bikes & Failure & vs & Full\\
+ & pickups & returns & moved & cost & Bluebikes & objective\\
+\midrule
+Bluebikes (no night moves)   & 1{,}699 & 2{,}388 & 0       & 7{,}485 & ---         & 7{,}485 \\
+Greedy rule (top 50)$^{\dagger}$ & 1{,}448 & 1{,}983 & 908     & 6{,}327 & $-15\%$     & 7{,}235 \\
+Deterministic LP ($k=0$)     & 1{,}213 & 1{,}904 & 932     & 5{,}542 & $-26\%$     & 6{,}474 \\
+Robust LP ($k=1$)            & 1{,}129 & 1{,}735 & 1{,}644 & 5{,}122 & $-32\%$     & 6{,}766 \\
+Robust SOCP ($\tau=0.5$)     & 1{,}113 & 1{,}718 & 1{,}636 & 5{,}058 & $-32\%$     & 6{,}694 \\
+\textbf{Stochastic LP}       & \textbf{1{,}070} & \textbf{1{,}687} & 1{,}492 & \textbf{4{,}897} & $\mathbf{-35\%}$ & \textbf{6{,}389} \\
+\midrule
+Hindsight (bound)            & 326     & 1{,}133 & 1{,}644 & 2{,}110 & $-72\%$     & 3{,}754 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.56\linewidth]{04_morning_policies.png}
+\caption{Failure cost over the 7 test mornings. Each step from a simple rule to a model that accounts for uncertainty saves
+more failures. The dashed line is the hindsight bound.}
+\label{fig:morning}
+\end{figure}
+
+\begin{itemize}
+\item \textbf{Using the night alone is worth a lot.} The same 4 vans, moved to the night, cut the morning failure cost by
+26--35\%. The stochastic LP avoids \textbf{1{,}330 failed rides over 7 mornings (about 190 per morning)}.
+\item \textbf{The model matters, not just the vans.} The greedy rule (Section~\ref{sec:routing}) with the same vans only gets
+$-15\%$: it fills and empties a fixed list of stations, many of which did not need it, and moves stations to the extremes
+(full or empty) where a middle value would serve both pickups and returns.
+\item \textbf{Planning with scenarios is the best way to handle uncertainty.} The stochastic LP has the lowest failure cost
+\emph{and} full objective, and moves fewer bikes than the robust LP. It beats the plan made for the average morning on all 7 days
+(VSS = 7.7\%). The robust models avoid more failures than the deterministic LP but move $\sim$700 more bikes, so over the morning
+alone they do not pay for themselves (6{,}766 vs 6{,}474).
+\item \textbf{Most of the remaining cost is the price of not knowing the future.} Perfect foresight would cut the expected cost
+by another 34\% (EVPI). No forecast-based plan can close this gap; only better information or re-planning during the day can.
+\end{itemize}
+
+Figure~\ref{fig:routes} in the appendix shows the full night plan: 198 bikes at 108 stations, using 1{,}416 of the 1{,}440
+available van-minutes.
+
+
+
+\subsection{A smarter plan is worth more than a bigger fleet}\label{sec:fleet}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[c]{0.5\linewidth}
+\includegraphics[width=\linewidth]{09_fleet_size.png}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.47\linewidth}
+\caption{Morning failure cost with 2, 4, 6 and 8 night vans. Our robust LP improves with every van
+($-20\%$, $-32\%$, $-39\%$, $-41\%$ vs Bluebikes), with decreasing returns because the most useful moves come first. The
+greedy rule is stuck at $-15\%$: it only works on a fixed list of 100 stations, so extra vans have nothing more to do.
+\textbf{With a good plan, 2 vans already beat greedy with 8.}}
+\label{fig:fleet}
+\end{minipage}
+\end{figure}
+
+\subsection{Over the whole day, \emph{when} you decide matters more than \emph{how} you model uncertainty}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[c]{0.55\linewidth}
+\includegraphics[width=\linewidth]{13_morning_vs_rest_of_day.png}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.42\linewidth}
+\caption{Full-day objective of each policy, split into failure cost 06--10 (solid), failure cost 10--24 (light) and bikes moved
+(hatched). \textbf{69--74\% of the failure cost falls after 10:00}, for every policy. A night plan can fix part of the morning
+but can do little about the evening.}
+\label{fig:split}
+\end{minipage}
+\end{figure}
+
+This observation is what pushed us towards the multi-step models. Figure~\ref{fig:ladder} compares every method on the
+full-day objective; the hatched bars have a daytime van shift too (same vans and crew, 6 h).
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[c]{0.6\linewidth}
+\includegraphics[width=\linewidth]{05_full_day_ladder.png}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.37\linewidth}
+\caption{Full objective over 06--24, sum of the 7 test days. \% = change against the one-step robust LP. Hatched bars also
+use a daytime van shift (same vans and crew, 6 h).}
+\label{fig:ladder}
+\end{minipage}
+\end{figure}
+
+\begin{itemize}
+\item \textbf{One night decision:} all models are within $\pm1\%$; the stochastic LP is best (43{,}079). The robust models now
+pay off, because their extra bikes keep helping after 10:00.
+\item \textbf{Re-deciding at noon:} $-2.7\%$ (deterministic) and $-3.7\%$ (stochastic two-stage) with the same vans.
+\item \textbf{More decisions:} the ADP gives $-1.3\%$, $-3.4\%$, $-7.3\%$ and $\mathbf{-9.1\%}$ with 1--4 decisions and the
+same van time (Figure~\ref{fig:epochs} in the appendix). At 2 steps the exact two-stage model is slightly better (41{,}642 vs 41{,}784); at 4
+steps the ADP beats it on all 10 days.
+\end{itemize}
+
+
+
+\subsection{Robustness: protection shifts the cost curve, it does not flatten it}
+
+We added extra random error to the real demand, up to twice the forecast's standard deviation (100 draws per day,
+Figure~\ref{fig:stress}). All models degrade in parallel, also in the worst 5\% of mornings (CVaR$_{95}$): protection shifts
+the cost, it does not flatten the curve. Only the stochastic LP stays below the deterministic LP from $\sigma=1$ on. Too much
+protection ($k=2$, $\tau\ge1$) is worse than none (Figure~\ref{fig:tuning}).
+
+%=====================================================================
+\section{What is the impact?}
+%=====================================================================
+
+\begin{itemize}
+\item \textbf{More completed rides with the same vans.} Moving the existing van hours to the night and choosing the targets with
+the stochastic LP avoids about \textbf{190 failed rides every weekday morning}, a 35\% lower failure cost, without buying a single
+van. Over a year of weekdays this is in the order of 45{,}000 riders who find a bike or a dock in the morning alone.
+\item \textbf{The same service with fewer vans.} With our plan, 2 vans do better than the greedy rule with 8. For an operator this
+is the choice between serving more riders and cutting the fleet cost.
+\item \textbf{Re-plan often, not just harder.} Splitting the same daytime van hours into several short shifts that react to the
+real inventory reduces the full-day cost by 9.1\%, much more than any refinement of the night model. The practical message is to
+build a system that re-optimizes every few hours from live data, which is exactly what the GBFS feed makes possible.
+\item \textbf{Fast and portable.} Every decision is an LP / min-cost flow solved in under a second for the whole city, and every
+bike-share system publishes the same GBFS feed, so the approach can run in other cities (e.g.\ Citi Bike in New York).
+\item \textbf{Where to invest.} Even the hindsight plan leaves about 1{,}460 failures over 7 mornings. Some stations (e.g.\ around MIT) receive
+more bikes in a morning than they have docks, so no starting inventory can serve them. These are the places where Bluebikes should add
+docks or a valet service rather than more vans.
+\end{itemize}
+
+\textbf{Limitations.} We test on 7 late-November weekdays only. Failures come from 5-minute net changes, so a pickup and a
+return in the same 5 minutes cancel out, and hidden demand uses typical rates. Van parameters, depot and costs are assumptions
+from public figures, but results barely change for $e/f\in\{2,3,5\}$ or $\lambda\in\{0.5,1,2\}$. E-bikes and classic bikes
+are treated alike.
+
+%=====================================================================
+\section{If we had another week, what else would we do?}
+%=====================================================================
+
+\begin{itemize}
+\item \textbf{Integrate targets and routing.} The target model ignores that a stop costs 5 minutes, so it asks for moves the
+vans cannot deliver (68--97\% delivered). A \textbf{fixed-charge MIP} with a binary ``visit'' variable per station and a fleet
+time budget would fix this; we would test Gomory cuts against branch-and-bound, and exact routing against our heuristic, on
+small instances.
+\item \textbf{Better value functions.} Improve the ADP with value functions that are not fully separable (e.g. by neighbourhood),
+and learn the Lagrangian price $\mu$ per epoch instead of one value.
+\item \textbf{More and better test data.} Re-run on the days logged after Nov 25, and use November's trips to estimate hidden
+demand with a censored likelihood.
+\item \textbf{Larger scope.} Weekends, separate forecasts for pickups and returns, distinguish e-bikes, choose the depot location,
+and a pooled machine-learning forecast across stations.
+\item \textbf{First-order methods.} Projected subgradient descent, to scale to more scenarios.
+\end{itemize}
+
+%=====================================================================
+\clearpage
+\appendix
+\section*{Appendix: additional figures}
+\addcontentsline{toc}{section}{Appendix}
+\renewcommand{\thefigure}{A\arabic{figure}}
+\setcounter{figure}{0}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{01_routes_slp_night.png}
+\caption{Night of Nov 17, stochastic LP: the 4 vans' routes (one colour per van), from and back to the depot (star). Green
+dots: bikes dropped; red dots: bikes picked up; size = number of bikes.}
+\label{fig:routes}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+
+\includegraphics[width=0.7\linewidth]{06_decision_epochs.png}
+
+
+\caption{Full objective (7 test days) against the number of decisions per day. The ADP falls from 42{,}673 to 39{,}327; the
+largest gain is from 2 to 3 decisions. All of 2--4 steps share the same 6 hours of daytime van time.}
+\label{fig:epochs}
+
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth]{03_routes_adp_two_steps.png}
+\caption{ADP with 2 decisions on Nov 17. Left: night shift (194 bikes, 110 stations). Right: the same vans re-plan at 12:00 from
+the inventory they actually find (203 bikes, 121 stations). The noon plan works on the imbalance the morning really created.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{07_failures_saved_by_protection.png}
+\caption{Failures avoided by the protected models compared with the deterministic LP (7 test mornings, raw counts). The stochastic
+LP saves the most (51 per morning) with fewer extra bikes than the robust LP (0.64 failures avoided per extra bike moved).}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{08_stress_forecast_error.png}
+\caption{Stress test: extra random error of $\sigma$ forecast standard deviations, 100 draws per day. Left: mean cost per morning;
+middle: CVaR$_{95}$; right: difference in CVaR$_{95}$ against the deterministic LP. The curves are nearly parallel.}
+\label{fig:stress}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{10_how_much_protection.png}
+\caption{Choosing the protection level on the tuning days. Too little and too much protection both cost more: every curve is
+U-shaped. Chosen: $k=1$ (robust LP) and $\tau = 0.5$ (SOCP).}
+\label{fig:tuning}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[c]{0.49\linewidth}
+\includegraphics[width=\linewidth]{11_benders_convergence.png}
+\caption{Benders on the two-stage model (Nov 17, 5 scenarios). In-out stabilisation reaches a 2.7\% gap after 200 iterations,
+plain Benders 9.3\%.}
+\label{fig:benders}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.49\linewidth}
+\includegraphics[width=\linewidth]{12_vss_evpi.png}
+\caption{Expected cost over 245 scenarios per test morning: no moves, average-day plan (EEV), stochastic plan (RP) and perfect
+foresight (WS). VSS = 7.7\%, EVPI = 34.2\%.}
+\end{minipage}
+\end{figure}
+
+\end{document}

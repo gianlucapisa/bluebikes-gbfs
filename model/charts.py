@@ -285,6 +285,41 @@ def fig_map_one_van(res, net, st, van):
     save(fig, "02_routes_one_van.png")
 
 
+def fig_map_van_card(res, net, st, van, name):
+    """Compact one-van figure for the report: numbered route on the map, bikes on board below."""
+    stops = res["stops"]
+    g = stops[stops.van == van].sort_values("seq")
+    v = g[g.action != "depot"]
+    depot = net.ids[net.depot]
+    ext = extent(st, list(g.station_id) + [depot], pad=0.1, aspect=1.0)
+    fig = plt.figure(figsize=(6.4, 8.4))
+    ax = fig.add_axes([0.02, 0.30, 0.96, 0.62])
+    map_axes(ax)
+    basemap(ax, ext)
+    draw_routes(ax, res, net, st, vans=[van], numbers=True)
+    picked, dropped = -v.bikes.clip(upper=0).sum(), v.bikes.clip(lower=0).sum()
+    back = g.arrive_min.iloc[-1]
+    ax.set_title(f"Van {van + 1}: {len(v)} stops, {picked} bikes picked up and {dropped} dropped,\n"
+                 f"back at the depot at {int(back // 60):02d}:{int(back % 60):02d} (numbers = stop order)",
+                 fontsize=10.5)
+    a2 = fig.add_axes([0.11, 0.06, 0.85, 0.17])
+    t = np.r_[0, g.arrive_min.to_numpy()] / 60
+    load = np.r_[0, g.load_after.to_numpy()]
+    a2.step(t, load, where="post", color=VAN_COLORS[van], lw=1.8)
+    a2.scatter(v.arrive_min / 60, v.load_after, c=np.where(v.action == "pick", PICK, DROP), s=20, zorder=3,
+               edgecolor="white", lw=0.6)
+    a2.axhline(config.VAN_CAPACITY, color=INK2, ls="--", lw=1)
+    a2.text(0.05, config.VAN_CAPACITY + 0.8, f"capacity {config.VAN_CAPACITY}", fontsize=8, color=INK2)
+    a2.set_xlim(0, 6.1), a2.set_ylim(0, config.VAN_CAPACITY + 4)
+    a2.set_xticks(range(7), [f"{h:02d}:00" for h in range(7)])
+    a2.set_ylabel("Bikes on van", fontsize=9)
+    fig.text(0.02, 0.005, ATTRIB, fontsize=6.5, color=INK2)
+    NUM[f"van_card_{van + 1}"] = {"stops": len(v), "picks": int((v.action == "pick").sum()), "picked": picked,
+                                  "dropped": dropped, "back_min": back,
+                                  "full_times": int((v.load_after == config.VAN_CAPACITY).sum())}
+    save(fig, name)
+
+
 def fig_map_adp(res0, res, net, st):
     ids = list(res0["stops"].station_id) + list(res["stops"].station_id)
     ext = extent(st, ids, pad=0.06, aspect=0.9)
@@ -317,6 +352,8 @@ def fig_routes():
                                                    "share_delivered")}
     fig_map_all(res, net, st)
     fig_map_one_van(res, net, st, van=0)
+    fig_map_van_card(res, net, st, van=1, name="14_route_van2.png")
+    fig_map_van_card(res, net, st, van=2, name="15_route_van3.png")
     res0, r = routes_adp(net)
     fig_map_adp(res0, r, net, st)
 
